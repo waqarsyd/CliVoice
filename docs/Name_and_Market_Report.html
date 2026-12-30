@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CliVoice: name and market report</title>
+<style>
+:root{color-scheme:light dark}
+body{font:17px/1.6 system-ui,"Segoe UI",sans-serif;max-width:60rem;margin:0 auto;padding:2rem 1.2rem 4rem}
+h1{line-height:1.2;margin-bottom:.2rem}h2{margin-top:2.4rem;border-bottom:1px solid #8886;padding-bottom:.3rem}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.93rem}
+th,td{text-align:left;vertical-align:top;padding:.5rem .7rem;border-bottom:1px solid #8884}
+th{background:#8882}.box{border-left:4px solid #2a7;padding:.3rem 1rem;background:#2a71}
+.small{font-size:.88rem;opacity:.8}
+.ok,.you,.open{font-weight:600;white-space:nowrap}.ok{color:#1a7f4b}.you{color:#a15c00}.open{color:#b3261e}
+@media(prefers-color-scheme:dark){.ok{color:#5fd39a}.you{color:#f0b35a}.open{color:#ff8a80}}
+</style></head><body>
+<h1>CliVoice: name and market report</h1>
+<p class="small">30 December 2026, updated the same day after fixing the weak points in section 5. Facts about other tools come from their own pages; we did not install or test them.</p>
+
+<div class="box"><p><b>In short</b></p><ul>
+<li><b>The name is CliVoice.</b> The old name, Voice Bridge, is already used by at least two projects that do nearly the same job. The new name is not registered yet.</li>
+<li><b>We are not the first.</b> There are many voice tools for coding AI, and the big companies are adding their own.</li>
+<li><b>Our best chance:</b> private, on your own PC, Hindi and Hinglish, inside the normal terminal, and simple to install.</li>
+<li><b>Biggest open question:</b> it now has an answer to every weak point that software alone could fix, but those answers were tested with computer voices, not yet with real people.</li></ul></div>
+
+<h2>1. The name</h2>
+<div class="scroll"><table>
+<tr><th>Name</th><th>Meaning</th><th>Free?</th><th>For and against</th></tr>
+<tr><td><b>CliVoice</b> (chosen)</td><td>Voice for the CLI</td><td>Yes: .dev, GitHub, npm, PyPI, crates.io. <b>.com is taken</b></td><td>Developers understand it at once. It describes the tool, so it is harder to protect and to find in a search</td></tr>
+<tr><td><b>SayKaro</b> (first suggestion)</td><td>"Say" + "karo" (do it)</td><td>Yes: .com, .dev, GitHub, npm, PyPI, crates.io</td><td>Says exactly what the tool does, in Hinglish. People outside India need the meaning explained. An unrelated to-do app is called "Karo"</td></tr>
+<tr><td>VaaniCode</td><td>"Vaani" (voice, speech) + code</td><td>Yes, all six</td><td>Clear, and our tool heard it best ("Vani Code"). "Vaani" alone is used by many others</td></tr>
+<tr><td>Talkwright</td><td>"Wright" = maker: builds by talking</td><td>.com is taken, the rest is free</td><td>Good for the whole world. Our tool misheard it ("talk, write")</td></tr>
+<tr><td>BolKaro</td><td>"Speak, do it"</td><td>Yes, all six</td><td>Nice, but close to "Bolkar", an existing Indian audio app</td></tr>
+<tr><td>Voice Bridge (old name)</td><td>Bridge between voice and AI</td><td><b>No</b></td><td>Easy to hear and understand, but already used for the same kind of tool</td></tr>
+</table></div>
+<p>We also tested how our own tool hears each name, with two English computer voices. It wrote SayKaro as "Say Caro" and "Say Cairo", because it does not know the word. CliVoice is now on its list of known words, and it writes "CLI Voice".</p>
+<p><b>Not checked: trademarks.</b> Before you sell it or advertise it, have the name checked in the Indian trademark register, and in other countries where you want to sell.</p>
+
+<h2>2. What the big companies already have</h2>
+<div class="scroll"><table>
+<tr><th>Product</th><th>Does it talk back?</th><th>Where</th><th>Voice goes to the cloud?</th></tr>
+<tr><td>Claude Code, terminal</td><td><b>No.</b> <code>/voice</code> only turns speech into typed text. Hindi is supported</td><td>Terminal</td><td>Yes</td></tr>
+<tr><td>Claude Code, desktop app and web</td><td><b>Yes.</b> "Talk to Claude" button, public beta, on the Pro, Max, Ultra and Team plans</td><td>Desktop app and claude.ai/code</td><td>Not stated</td></tr>
+<tr><td>Google Antigravity</td><td><b>Yes.</b> <code>/voice live</code></td><td>App and terminal</td><td>Yes</td></tr>
+<tr><td>Codex</td><td><b>Yes,</b> <code>/voice</code> where the version supports it</td><td>Terminal and ChatGPT desktop app</td><td>Not stated</td></tr>
+</table></div>
+<p><b>What this means:</b> the gap we fill today is mainly <b>Claude Code in the terminal</b>, and people who want their voice to stay on their own PC. Claude could add talking to the terminal at any time.</p>
+
+<h2>3. Similar independent tools</h2>
+<div class="scroll"><table>
+<tr><th>Tool</th><th>GitHub stars</th><th>What it does</th><th>Main difference from ours</th></tr>
+<tr><td><a href="https://github.com/mbailey/voicemode">VoiceMode</a></td><td>1,554</td><td>Voice conversations with Claude Code and others. Windows, Mac, Linux</td><td>The best known. Needs Python and separate voice services</td></tr>
+<tr><td><a href="https://github.com/katipally/openlive">OpenLive</a></td><td>467</td><td>Voice app for Claude Code, Codex, Gemini CLI and more. On your PC, interruptible, 13 languages with Hindi</td><td><b>Our strongest rival.</b> It is a separate app, not inside your normal terminal session</td></tr>
+<tr><td><a href="https://github.com/cc-vb/voicebridge">voicebridge (cc-vb)</a></td><td>4</td><td>Hands-free Claude Code, on your computer, Hindi mixed with English, interruptible</td><td><b>Closest idea.</b> Made for Mac first; its Windows sound is not tested</td></tr>
+<tr><td><a href="https://github.com/berkayturanci/voicebridge">VoiceBridge (berkayturanci)</a></td><td>22</td><td>Talk to six coding AIs, with spoken progress</td><td>Works from your phone, not at your desk</td></tr>
+<tr><td><a href="https://github.com/ShiroTsuma/Voice-MCP">Voice-MCP</a></td><td>5</td><td>Speaks when an agent finishes; you answer by voice. Windows, on your PC</td><td>You press keys to talk, so not an open conversation</td></tr>
+<tr><td><a href="https://github.com/talibilat/vox">Earshot</a></td><td>0</td><td>Wake word, interruption, many agents at once</td><td>Needs technical setup</td></tr>
+<tr><td><a href="https://github.com/ethanplusai/jarvis">JARVIS</a></td><td>1,126</td><td>A butler that plans and runs Claude Code</td><td>Mac only. Free only for personal use</td></tr>
+<tr><td><a href="https://github.com/heardlabs/heard">Heard</a></td><td>2,266</td><td>Speaks short updates about your agents</td><td>It speaks but does not listen. Mainly Mac</td></tr>
+<tr><td><a href="https://github.com/spaceamoeba-t/tapq">TapQ</a></td><td>573</td><td>Talk to Claude Code and Codex by name</td><td>Mac only. Needs a paid OpenAI key</td></tr>
+</table></div>
+
+<h2>4. How ours is different</h2>
+<p>None of these points is new by itself. We found no other tool whose page describes <b>all of them together</b>:</p>
+<ul>
+<li><b>Works inside the normal terminal session</b> you already use. No new app or window.</li>
+<li><b>Private:</b> your voice stays on your PC. Only the text goes to your AI.</li>
+<li><b>No extra AI and no extra bill:</b> the AI you already pay for makes every decision.</li>
+<li><b>Hindi, English and Hinglish</b> in one conversation.</li>
+<li><b>Talks and works at the same time,</b> and hears you while it works.</li>
+<li><b>Listens only to you,</b> once it has learned your voice. Not yet tested with real people.</li>
+<li><b>Simple:</b> one program file that installs itself and its speech models. No Python.</li></ul>
+
+<h2>5. Weak points, and what was done</h2>
+<p>"Tested by simulation" means with computer voices and recordings instead of a real microphone.</p>
+<div class="scroll"><table>
+<tr><th>Weak point</th><th>Now</th><th>What was done</th><th>What is still missing</th></tr>
+<tr><td>It heard other people or a video as if they were you</td><td class="you">Needs your voice</td><td>It can learn your voice and ignore everyone else. Tested by simulation, with others talking before and after the user</td><td>Run <code>Learn my voice.bat</code> once, then try it in your room. Two people talking at the same moment is not tested</td></tr>
+<tr><td>It got some words wrong, such as "Codex"</td><td class="ok">Improved</td><td>It knows a list of developer words, and you can add your own with <code>CLIVOICE_WORDS</code>. An invented name, "Zyntrax", was wrong without the list and right with it</td><td>Checking with your real voice. The computer voices had no trouble with "Codex", so they cannot prove that word is fixed</td></tr>
+<tr><td>Interrupting worked only with headphones</td><td class="you">Needs a real test</td><td>It now removes its own voice from the microphone, so you can interrupt over loudspeakers after it has learned your voice. Tested by simulation: it never interrupted itself</td><td>A test with real loudspeakers. The first word can come out wrong: "Stop" became "Up"</td></tr>
+<tr><td>No simple installer</td><td class="ok">Done on Windows</td><td>Double-click the program, or run <code>clivoice install</code>. It downloads the models and connects Claude Code and Codex. The command was tested from nothing, in a separate folder</td><td>Testing the double-click. The file is not signed, so Windows may warn people who download it</td></tr>
+<tr><td>Only tested on Windows, with Claude Code, on one PC</td><td class="open">Open</td><td>The code for Mac and Linux now passes the compiler's checks</td><td>Running it on a Mac and on Linux. For Codex, you have to sign in first</td></tr>
+<tr><td>No website and no users</td><td class="open">Open</td><td>Nothing yet. Publishing is your decision</td><td>A public page, a download, and a few people to try it</td></tr>
+</table></div>
+
+<h2>6. What to do next</h2>
+<ol>
+<li><b>Teach it your voice</b> with <code>Learn my voice.bat</code> in the <code>app</code> folder, talk to it in your normal room, then type <code>check the voice log</code> in Claude Code.</li>
+<li><b>Try it once with loudspeakers,</b> and interrupt it.</li>
+<li><b>Sign in to Codex and try it there.</b></li>
+<li><b>Reserve clivoice.dev and the GitHub name</b> before showing it to anyone, and have the trademark checked.</li>
+<li><b>Be the best for Indian developers:</b> let two or three Hindi and Hinglish speakers try it.</li>
+<li><b>Try OpenLive and VoiceMode for a day,</b> to learn what they do better.</li>
+<li><b>Then publish it,</b> with a signed Windows download, and test on Mac and Linux.</li></ol>
+
+<h2>Sources</h2>
+<p class="small">Official pages: <a href="https://code.claude.com/docs/en/desktop">Claude Code desktop</a>, <a href="https://code.claude.com/docs/en/voice-dictation">Claude Code dictation</a>, <a href="https://antigravity.google/docs/voice-mode/">Antigravity voice mode</a>, <a href="https://antigravity.google/docs/cli/commands/voice/">Antigravity CLI voice</a>, <a href="https://learn.chatgpt.com/docs/developer-commands?surface=cli">Codex commands</a>, <a href="https://learn.chatgpt.com/codex/features/voice">ChatGPT voice in Codex</a>. Others: <a href="https://yourstory.com/companies/bolkar">Bolkar</a>, <a href="https://techcrunch.com/2024/09/06/karo-is-a-to-do-app-that-lets-you-assign-tasks-to-your-friends-and-family">Karo</a>. Stars, names and web addresses were checked on 30 December 2026 and can change.</p>
+</body></html>

@@ -1,0 +1,13 @@
+# Local CliVoice data and generated executable
+/app/clivoice.exe
+/app/logs/
+/app/models/
+my-voice.txt
+
+# Local environment settings and Python prototype caches
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]

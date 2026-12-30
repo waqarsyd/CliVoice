@@ -1,0 +1,25 @@
+[package]
+name = "clivoice"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+description = "Voice tools (listen, speak, voice_status) for existing AI coding agents, over MCP"
+
+[dependencies]
+anyhow = "1"
+cpal = "0.18"
+directories = "6"
+eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow", "persistence", "wayland", "x11"] }
+jiff = "1"
+rmcp = { version = "3", default-features = false, features = ["macros", "server", "transport-io"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+sherpa-onnx = "2"
+sonora = "0.3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
+tokio-util = "0.7"
+ureq = "3"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Media_Speech", "Win32_System_Com"] }

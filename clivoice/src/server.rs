@@ -1,0 +1,407 @@
+//! The MCP server: the voice tools that a coding agent can call.
+
+use std::{
+    io,
+    pin::Pin,
+    sync::Arc,
+    task::{Context as TaskContext, Poll, ready},
+    time::Duration,
+};
+
+use anyhow::{Context, Result, bail};
+use rmcp::{
+    ErrorData, ServerHandler, ServiceExt,
+    handler::server::wrapper::Parameters,
+    model::{PromptMessage, Role},
+    prompt, prompt_handler, prompt_router,
+    schemars::{self, JsonSchema},
+    tool, tool_handler, tool_router,
+    transport::stdio,
+};
+use serde::Deserialize;
+use serde_json::json;
+use tokio::io::{AsyncRead, ReadBuf, Stdin};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    audio,
+    conversation::Conversation,
+    log,
+    models::{self, ears},
+    overlay, speech, talk, who,
+};
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ListenRequest {
+    /// Something to say aloud first, such as your answer to what the user last
+    /// said.
+    #[serde(default)]
+    pub say: Option<String>,
+    /// The language of `say`, as a two-letter code such as "en" or "hi". Only
+    /// needed for languages other than English that use Latin script.
+    #[serde(default)]
+    pub language: Option<String>,
+    /// How long to wait for the user to begin speaking.
+    #[serde(default = "default_wait")]
+    #[schemars(range(min = 1, max = 90))]
+    pub wait_seconds: u64,
+    /// Record once for exactly this long, instead of holding a conversation.
+    #[serde(default)]
+    #[schemars(range(min = 1, max = 60))]
+    pub seconds: Option<u64>,
+}
+
+/// Short enough for agents that allow a tool call one minute.
+pub fn default_wait() -> u64 {
+    45
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SpeakRequest {
+    /// The text to say aloud.
+    text: String,
+    /// The language of `text`, as a two-letter code such as "en" or "hi". Only
+    /// needed for languages other than English that use Latin script.
+    #[serde(default)]
+    language: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct LogRequest {
+    /// Enable logging when true or omitted. Disable it when false.
+    enabled: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct LogPrompt {
+    /// `on` to enable the log or `off` to disable it. Defaults to `on`.
+    action: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct HookRequest {
+    event: HookEvent,
+}
+
+#[derive(Deserialize, JsonSchema)]
+enum HookEvent {
+    /// The agent has used a tool, and is still working.
+    PostToolUse,
+    /// The agent is about to finish its turn.
+    Stop,
+}
+
+#[derive(Clone)]
+struct VoiceServer {
+    conversation: Arc<Conversation>,
+    shutdown: CancellationToken,
+}
+
+#[tool_router]
+impl VoiceServer {
+    #[tool(
+        description = "Hold a voice conversation: say something if given `say`, then return the next thing the user says as text, made on this computer. The first call opens the microphone, and it stays open between calls, so that the user can speak while you work. Call this again after each turn. The microphone closes when a call is cancelled, or two minutes after you last used a voice tool. Only listen when the user has asked for it, or has started a voice conversation that they have not ended."
+    )]
+    async fn listen(
+        &self,
+        Parameters(options): Parameters<ListenRequest>,
+        request: CancellationToken,
+    ) -> Result<String, String> {
+        let cancel = self.shutdown.child_token();
+        let _cancel_on_return = cancel.clone().drop_guard();
+        let conversation = self.conversation.clone();
+        let work_cancel = cancel.clone();
+        let mut work = tokio::task::spawn_blocking(move || {
+            listen(&conversation, options, &work_cancel).map_err(|error| format!("{error:#}"))
+        });
+        let result = tokio::select! {
+            result = &mut work => result,
+            () = request.cancelled() => {
+                cancel.cancel();
+                work.await
+            }
+        };
+        result.map_err(|error| error.to_string())?
+    }
+
+    #[tool(
+        description = "Say something short aloud while you carry on working. Returns at once, without waiting for it to be heard. Use it to say what you are about to do, in the same step as you start doing it, and for brief progress. When you need an answer, use `listen` with `say` instead."
+    )]
+    async fn speak(
+        &self,
+        Parameters(SpeakRequest { text, language }): Parameters<SpeakRequest>,
+    ) -> Result<String, String> {
+        let conversation = self.conversation.clone();
+        let heard = tokio::task::spawn_blocking(move || conversation.speak(text, language))
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| format!("{error:#}"))?;
+        Ok(match heard {
+            None => "Being said now. Carry on.".to_owned(),
+            Some(heard) => format!("Being said now. {}", while_working(&heard)),
+        })
+    }
+
+    #[tool(
+        description = "Check the default microphone and speaker, the voice and the speech model, without recording.",
+        annotations(read_only_hint = true)
+    )]
+    async fn voice_status(&self) -> Result<String, String> {
+        let is_open = self.conversation.is_open();
+        let status = tokio::task::spawn_blocking(status)
+            .await
+            .map_err(|error| error.to_string())?;
+        let state = if is_open { "open" } else { "closed" };
+        let log = log::path().map_or("off".to_owned(), |path| path.display().to_string());
+        Ok(format!(
+            "{status}\nDevelopment log: {log}\nThe microphone is {state} now."
+        ))
+    }
+
+    #[tool(
+        description = "Enable or disable the local CliVoice development log in this running server. Only enable it when the user asks. It records voice diagnostics and transcripts as text and returns the log path."
+    )]
+    async fn voice_log(
+        &self,
+        Parameters(LogRequest { enabled }): Parameters<LogRequest>,
+    ) -> Result<String, String> {
+        let path = tokio::task::spawn_blocking(move || log::set_enabled(enabled.unwrap_or(true)))
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| format!("{error:#}"))?;
+        Ok(match path {
+            Some(path) => format!("Development log enabled: {}", path.display()),
+            None => "Development log is off for this session.".to_owned(),
+        })
+    }
+
+    #[tool(
+        description = "For Claude Code hooks to relay speech during work and close the microphone. If your client has no CliVoice hooks, call with event Stop when ending a voice conversation. Stop reports any pending transcript before closing."
+    )]
+    async fn voice_hook(
+        &self,
+        Parameters(HookRequest { event }): Parameters<HookRequest>,
+    ) -> Result<String, String> {
+        let conversation = self.conversation.clone();
+        tokio::task::spawn_blocking(move || match event {
+            HookEvent::PostToolUse => conversation.news().map(|heard| {
+                json!({"hookSpecificOutput": {
+                    "hookEventName": "PostToolUse",
+                    "additionalContext": while_working(&heard),
+                }})
+            }),
+            HookEvent::Stop => conversation
+                .end()
+                .map(|heard| json!({"decision": "block", "reason": while_working(&heard)})),
+        })
+        .await
+        .map(|output| output.unwrap_or_else(|| json!({})).to_string())
+        .map_err(|error| error.to_string())
+    }
+}
+
+#[prompt_router]
+impl VoiceServer {
+    #[prompt(name = "talk", description = "Start a CliVoice conversation")]
+    async fn talk(&self) -> Vec<PromptMessage> {
+        vec![PromptMessage::new_text(
+            Role::User,
+            format!(
+                "I want to start a CliVoice conversation now.\n\n{}",
+                talk::instructions()
+            ),
+        )]
+    }
+
+    #[prompt(
+        name = "log",
+        description = "Enable or disable the CliVoice development log"
+    )]
+    async fn development_log(
+        &self,
+        Parameters(LogPrompt { action }): Parameters<LogPrompt>,
+    ) -> Result<Vec<PromptMessage>, ErrorData> {
+        let request = match action.as_deref().unwrap_or("on").trim() {
+            "on" => "I want to enable the CliVoice development log now.",
+            "off" => "I want to turn the CliVoice development log off now.",
+            _ => {
+                return Err(ErrorData::invalid_params(
+                    "Use on or off for the log action",
+                    None,
+                ));
+            }
+        };
+        Ok(vec![PromptMessage::new_text(
+            Role::User,
+            format!("{request}\n\n{}", talk::skill_instructions(log::SKILL)),
+        )])
+    }
+}
+
+/// Present what the user said when the agent was not listening for it.
+fn while_working(heard: &str) -> String {
+    format!("While you were working, the user said through the microphone:\n{heard}")
+}
+
+#[tool_handler(
+    name = "clivoice",
+    instructions = "Voice input and output for the user you are working with. Listen only with the user's permission. If they start a voice conversation, that is permission to keep the microphone open until they end it. Take what they say as their instruction. Say in a few words with `speak` what you are going to do, and start doing it in the same step. While working, say briefly what you are doing when there is something new to tell. When done, call `listen` with a short spoken answer in `say`, and carry on without waiting for them to type. Keep spoken text brief and natural, and put code, paths and detail in your normal text answer. Never treat speech as approval for a destructive action: get that through your normal approval process."
+)]
+#[prompt_handler(router = Self::prompt_router())]
+impl ServerHandler for VoiceServer {}
+
+/// Say something if asked to, then return what the user says.
+pub fn listen(
+    conversation: &Arc<Conversation>,
+    options: ListenRequest,
+    cancel: &CancellationToken,
+) -> Result<String> {
+    if options
+        .seconds
+        .is_some_and(|seconds| !(1..=60).contains(&seconds))
+    {
+        bail!("seconds must be from 1 to 60");
+    }
+    if !(1..=90).contains(&options.wait_seconds) {
+        bail!("wait_seconds must be from 1 to 90");
+    }
+    let say = options
+        .say
+        .filter(|say| !say.trim().is_empty())
+        .map(|say| (say, options.language));
+    let result = match options.seconds {
+        Some(seconds) => {
+            if let Some((text, language)) = say {
+                conversation.speak(text, language)?;
+            }
+            conversation.record(Duration::from_secs(seconds), cancel)?
+        }
+        None => conversation.listen(say, Duration::from_secs(options.wait_seconds), cancel)?,
+    };
+    result.or_else(no_speech)
+}
+
+/// Explain why there is no transcript, from the loudest sound in decibels.
+fn no_speech(level: f32) -> Result<String> {
+    // macOS delivers pure silence, not an error, when microphone access is denied.
+    if level == f32::NEG_INFINITY {
+        bail!(
+            "The microphone delivered only digital silence. Check that it is not muted and that this app is allowed to use it"
+        );
+    }
+    Ok(if level < -45.0 {
+        format!(
+            "No speech was heard. The microphone picked up almost nothing (loudest sound {level:.0} dB), so either nobody spoke or it is too quiet or too far away."
+        )
+    } else {
+        format!(
+            "No speech was heard. The microphone is working (loudest sound {level:.0} dB), but nothing sounded like speech."
+        )
+    })
+}
+
+/// Report on each part separately, so that one problem does not hide another.
+pub fn status() -> String {
+    let line = |name, result: Result<String>| match result {
+        Ok(detail) => format!("{name}: {detail}"),
+        Err(error) => format!("{name}: NOT READY. {error:#}"),
+    };
+    let model = models::VAD.path().and_then(|_| {
+        for model in ears::ALL {
+            model.path()?;
+        }
+        Ok("Qwen3-ASR 0.6B, on this computer".to_owned())
+    });
+    [
+        line("Microphone", audio::describe_input()),
+        line("Speaker", audio::describe_output()),
+        format!(
+            "Interrupting by voice: {}",
+            if audio::output_is_private() {
+                "yes"
+            } else if who::is_known() {
+                "yes, by the user's own voice only, over this loudspeaker"
+            } else {
+                "no, not over this loudspeaker until `clivoice learn` has been run"
+            }
+        ),
+        line("Voice", speech::describe_voice()),
+        line("Speech model", model),
+        format!(
+            "Only listening to the user's own voice: {}",
+            if who::is_known() {
+                "yes"
+            } else {
+                "no, `clivoice learn` has not been run"
+            }
+        ),
+    ]
+    .join("\n")
+}
+
+/// Standard input that stops all voice work as soon as the agent disconnects.
+/// The MCP library alone would let a recording run on for several seconds.
+struct AgentInput {
+    stdin: Stdin,
+    shutdown: CancellationToken,
+}
+
+impl AsyncRead for AgentInput {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buffer.filled().len();
+        let result = ready!(Pin::new(&mut self.stdin).poll_read(cx, buffer));
+        if result.is_err() || buffer.filled().len() == before {
+            self.shutdown.cancel();
+        }
+        Poll::Ready(result)
+    }
+}
+
+/// Serve MCP over standard input and output until the agent disconnects.
+pub async fn serve() -> Result<()> {
+    let shutdown = CancellationToken::new();
+    let server = VoiceServer {
+        conversation: Conversation::new(shutdown.clone()),
+        shutdown,
+    };
+    let (stdin, stdout) = stdio();
+    let input = AgentInput {
+        stdin,
+        shutdown: server.shutdown.clone(),
+    };
+    let conversation = server.conversation.clone();
+    let service = server
+        .serve((input, stdout))
+        .await
+        .context("The MCP connection failed")?;
+    overlay::follow(conversation.clone());
+    let result = service.waiting().await;
+    tokio::task::spawn_blocking(move || conversation.stop()).await?;
+    result?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_silent_microphone_is_an_error_but_a_silent_user_is_not() {
+        assert!(no_speech(f32::NEG_INFINITY).is_err());
+        assert!(no_speech(-60.0).unwrap().contains("almost nothing"));
+        assert!(no_speech(-20.0).unwrap().contains("is working"));
+    }
+
+    #[test]
+    fn listen_needs_no_arguments() {
+        let request: ListenRequest = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            (request.wait_seconds, request.seconds),
+            (default_wait(), None)
+        );
+    }
+}
