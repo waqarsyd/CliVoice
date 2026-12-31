@@ -4,13 +4,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-CliVoice: a voice capability layer for existing terminal coding agents. The developer speaks an instruction, the agent works normally with its usual text output, and the agent speaks a concise reply. It is meant for all users on Windows, macOS and Linux. Codex CLI is the first integration target; Claude Code and Antigravity come later.
+CliVoice: a voice capability layer for existing terminal coding agents. The developer speaks an instruction, the agent works normally with its usual text output, and the agent speaks a concise reply. It is meant for all users on Windows, macOS and Linux. `clivoice install` connects Claude Code, Codex, Gemini CLI, Qwen Code, Antigravity, GitHub Copilot CLI and OpenCode, but only Claude Code has been used in real conversations; see `AGENTS.md`.
 
 ## Current state
 
 - `README.md`: a simple start page for the user, with a map of this folder. Keep it true when files move.
 - `clivoice/`: the product, an MCP server in Rust.
-- `app/`: the installed copy that Claude Code and Codex run, with its models and logs. Not source code.
+- `app/`: the installed copy that Claude Code and Codex run, with its logs and double-click `.bat` files. Not source code. The models are in `app/models` if that folder exists, and otherwise in the user data folder (`%LOCALAPPDATA%\clivoice\data\models` on Windows).
 - `AGENTS.md`: decisions, what has and has not been tested, and next steps. Read it first, and keep it and `clivoice/README.md` up to date.
 - `docs/Voice_Bridge_V1_Handover.docx`: mission, constraints, roadmap and acceptance tests. Its Windows-first Python plan has been replaced by the Rust version; the rest still applies.
 - `old-prototypes/voice-mcp-poc/`: the original Python scaffold, kept only as a reference.
@@ -38,28 +38,30 @@ print(html.unescape(re.sub(r'<[^>]+>','',x)))" docs/Voice_Bridge_V1_Handover.doc
 
 ## Architecture
 
-**MCP server (`clivoice/src`).** One binary: with no arguments it serves MCP over stdio, and its subcommands (`install`, `setup`, `status`, `learn`, `forget`, `listen`, `speak`) call the same code. Keep the tool contracts, `listen(say, language, wait_seconds, seconds)`, `speak(text, language)`, `voice_status()` and, for hooks only, `voice_hook(event)`, unless a change is necessary and documented.
+**MCP server (`clivoice/src`).** One binary: with no arguments it serves MCP over stdio, and its subcommands (`install`, `setup`, `status`, `voices`, `learn`, `forget`, `listen`, `speak`) call the same code. Keep the tool contracts, `listen(say, language, wait_seconds, seconds)`, `speak(text, language, voice, speed)`, `voice_status()`, `voice_log(enabled)` and `voice_hook(event)`, unless a change is necessary and documented. `voice_hook` is for Claude Code's hooks; other agents call it only with `Stop`, to close the microphone.
 
-- `conversation.rs` is the centre. One thread speaks from a queue and one listens for as long as the conversation lasts, sharing one `State` behind a mutex; the tools in `server.rs` only add to it or take from it. So `speak` returns at once, and what the user says during work waits for the next `listen`, `speak` or hook. Do not hold the lock while doing slow work.
-- The listening thread runs `audio.rs` (record at the device's own format, resampled to 16 kHz mono as it arrives), then `turn.rs` (when the user starts and has finished; it transcribes at pauses, before it is certain), with `transcribe.rs` (Qwen3-ASR) on a third thread.
+- `conversation.rs` is the centre. One thread speaks from a queue and one listens for as long as the conversation lasts, sharing one `State` behind a mutex; the tools in `server.rs` only add to it or take from it. So `speak` returns at once, and what the user says during work waits for the next `listen`, `speak` or hook. Do not hold the lock while doing slow work. The models take about 2 GB, more after long pieces of speech (`LONGEST_PIECE`), and are released two minutes after a conversation ends.
+- The listening thread runs `audio.rs` (record at the device's own format, resampled to 16 kHz mono as it arrives), then `turn.rs` (when the user starts and has finished; it transcribes at pauses, before it is certain), with `transcribe.rs` (Qwen3-ASR) on a third thread. `polish.rs` joins the pieces and removes hesitations and repeated words from the finished turn, and tells a nod ("okay") from an instruction; it must never guess what a correction means, because that is the agent's job.
 - A disconnected agent cancels the `shutdown` token, which recording and playback poll, so any new blocking work must poll it too. `Conversation::stop` then waits for the threads, because the speech library fails if the program ends while it works.
-- The conversation loop is not in this code. The agent runs it, guided by the server instructions and, for Claude Code, by `agents/claude-code/talk/SKILL.md`, whose installed copy is in `~/.claude/skills/talk`. That file also defines the hooks that call `voice_hook`.
-- `speech.rs` uses the natural voice if it is downloaded, one sentence ahead of playback, and otherwise one system voice per platform: SAPI on Windows; `say` on macOS; `espeak-ng` on Linux.
+- The conversation loop is not in this code. The agent runs it, guided by text in three places that must agree: the server instructions in `server.rs`; `agents/claude-code/talk/SKILL.md`, which also defines the hooks that call `voice_hook`; and `agents/talk/SKILL.md`, for every other agent, which is also the MCP `talk` prompt and OpenCode's command. The skills are compiled into the program, so a change needs a rebuild, and reaches the installed copies (`~/.claude/skills`, `~/.agents/skills`) only through `install`. It replaces only files that contain the `Managed by CliVoice` line, so keep that line.
+- `speech.rs` uses the natural voice if it is downloaded, prepared while the part before it plays, in as many steps as the time allows (`next_part`), and otherwise one system voice per platform: SAPI on Windows; `say` on macOS; `espeak-ng` on Linux. The natural voice is the one last chosen, either in the picker or with `speak(voice)`; the picker saves its choice in `voice-id.txt` in the user data folder, which running servers read before each sentence.
+- `overlay.rs` is the floating window. It runs as a child process (`--voice-overlay`), because macOS needs a window on the main thread and a graphics failure must not stop the server. The server sends it two bytes for each change (activity in the low 3 bits and sound level in the upper 5, then whether the log is on), and it answers `M` or `U` to mute or unmute. Muting really closes the input stream. Everything in it is laid out for its largest size, `SIZE`; the grip makes it smaller through egui's zoom. `picker.rs` is the voice picker inside it. `clivoice voices` asks a running overlay to show it, through a `show-voice-picker` file in the user data folder, and otherwise opens the same window by itself (`--voice-picker`). The user wants no other windows: start child processes with `overlay::without_console`.
 - `who.rs` tells the user's voice from other people's, if they have run `clivoice learn`. The agent then goes quiet only for the user (`is_certain`, while they speak), and only the part of the audio in which they speak is transcribed (`find_user`). The voice print is `my-voice.txt` next to the models: it is biometric data, so never copy it, print it or send it anywhere. Never run `learn` for the user, because it records them.
 - `echo.rs` removes the agent's own voice for people with loudspeakers: every output stream notes what it plays on a shared tape, and WebRTC's canceller (`sonora`) subtracts it in `Microphone::next`. It is off with headphones. Over loudspeakers only a learned voice may interrupt, because some echo always remains. The system voices do not pass through it.
-- `install.rs` is the one-command setup. It talks to the agents only through their own `mcp` commands. To test it, set `CLAUDE_CONFIG_DIR` and `CODEX_HOME` to temporary folders and give it a folder, or it changes the user's real settings.
-- `log.rs` writes the development log, which is off unless `CLIVOICE_LOG` names a folder. It is on for this user, in `app/logs`: read the newest file first when they report a problem with listening or speaking. It holds their words, so never send it anywhere.
+- `install.rs` is the one-command setup. It uses the `mcp` commands of Claude Code and Codex, and edits the JSON settings of the others; existing entries must survive. It sets up every agent it finds on `PATH`, so a careless test changes the user's real settings. Give it a folder, and set `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `QWEN_HOME`, `COPILOT_HOME` and `XDG_CONFIG_HOME` to temporary folders. Codex's skills (`~/.agents`) and all of Antigravity's settings (`~/.gemini/config`) cannot be redirected on Windows, so keep `codex` and `agy` off `PATH` there. Antigravity is also set up if `~/.gemini/config` or its own program folder exists.
+- `log.rs` writes the development log, which is off unless `CLIVOICE_LOG` names a folder or the user turns it on with `voice_log`. It is on for this user, in `app/logs`: read the newest file first when they report a problem with listening or speaking. It holds their words, so never send it anywhere.
 - `models.rs` pins model downloads by commit and SHA-256.
 
-To install a new release build, copy it to `app/clivoice.exe`. While a session is using that file it cannot be overwritten, but it can be renamed first. The user wants only current files in this folder: when no session uses it any more, delete the renamed copy (`app/clivoice-previous*.exe`), and run `cargo clean` when you have finished building. The folder's path is registered in `~/.claude.json` and `~/.codex/config.toml`.
+To install a new release build, copy it to `app/clivoice.exe`. While a session is using that file it cannot be overwritten, but it can be renamed first. The user wants only current files in this folder: when no session uses it any more, delete the renamed copy (`app/clivoice-previous*.exe`), and run `cargo clean` when you have finished building. The program's full path is registered in `~/.claude.json` and `~/.codex/config.toml`, so moving or renaming this folder disconnects the agents until `install` (`app/Set up CliVoice.bat`) is run from the new place. It changes the path of an existing entry only if that program is gone.
 
 Things that are easy to break:
 
+- `run_at_full_speed` in `main.rs` must stay the first thing that runs. Without it, Windows slows the program down to about a third. A benchmark in a test has to call it too.
 - Standard output carries MCP messages. Never print to it in server mode, including from child processes.
 - Call `audio::prepare_thread` before any other audio or speech call on a thread. Without it, `cpal` sets another Windows COM mode, which is thought to be why opening a device failed after a headset reconnected.
 - Bluetooth headsets invalidate audio streams when they switch between listening and playing. `Speaker` and `Microphone` reopen themselves; keep that working.
 - `.cargo/config.toml` links the C++ runtime statically on Windows. Setting `RUSTFLAGS` overrides it.
-- `/talk` and `listen` open the real microphone. To test without recording anyone, set `CLIVOICE_FAKE_MICROPHONE` to a WAV file, which also silences the speakers; for Claude Code, use `--strict-mcp-config` with a separate configuration that sets it.
+- `/talk` and `listen` open the real microphone. To test without recording anyone, set `CLIVOICE_FAKE_MICROPHONE` to a WAV file, which also silences the speakers, and `CLIVOICE_OVERLAY=0` to keep the window away; for Claude Code, use `--strict-mcp-config` with a separate configuration that sets it.
 
 **Web prototype.** One HTML file using the browser's `SpeechRecognition` and `speechSynthesis`. `submit()` returns a canned reply where a real agent would go. `reset()` increments `generation`, and pending reply and speech callbacks compare against it so that stale ones are dropped after an interrupt; preserve that check when changing the flow. Recognition stays on during playback, so the demo can hear its own voice and interrupt itself.
 
@@ -71,6 +73,7 @@ Run from `clivoice/`. Build prerequisites are in its README.
 cargo build --release
 cargo test --release            # what users run; always time release builds
 cargo test resampling_removes      # one test, by name
+cargo test --release switch_voices -- --ignored --nocapture   # one that needs the models
 cargo clippy --all-targets
 cargo fmt
 ```

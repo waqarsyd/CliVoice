@@ -20,16 +20,16 @@ Double-click the program, or run:
 clivoice install
 ```
 
-It asks which languages you speak, copies itself to your user data folder when needed, and downloads the speech models once (about 1.2 GB). It connects supported CLIs on your PATH and prints the command to use in a new session. Rerun it after installing another CLI. Existing MCP entries and unrelated talk commands are kept. If Codex has no CliVoice tool timeout, the installer adds one for the longer listens. `clivoice install FOLDER` puts the program somewhere else. `clivoice status` checks that the audio devices and models are ready.
+It asks which languages you speak the first time (names such as `English, Hindi` are fine), copies itself to your user data folder when needed, and downloads the speech models once (about 1.2 GB). It connects supported CLIs on your PATH and prints the command to use in a new session. Rerun it after installing another CLI. Existing MCP entries and unrelated talk commands are kept, but if the program has been moved, they are pointed to where it is now. If Codex has no CliVoice tool timeout, the installer adds one for the longer listens. `clivoice install FOLDER` puts the program somewhere else. `clivoice status` checks that the audio devices and models are ready.
 
 | Agent | Start talking | Enable development logging |
 |---|---|---|
 | Claude Code | `/talk` | `/log` |
 | Codex CLI | `$talk` or **talk** in `/skills` | `$log` or **log** in `/skills` |
 | Gemini CLI and Qwen Code | `/talk` once the CliVoice MCP prompts are discovered | `/log` |
-| Antigravity CLI, GitHub Copilot CLI and OpenCode | `/talk` | `/log` |
+| Antigravity (terminal and desktop), GitHub Copilot CLI and OpenCode | `/talk` | `/log` |
 
-During a voice conversation you can say "log" to start recording text diagnostics in the current voice server. CliVoice returns the file path. Ask the agent to turn CliVoice logging off when you are done. `CLIVOICE_LOG` can still enable logging automatically in each new server process.
+During a voice conversation you can say "log" to start recording text diagnostics in the current voice server. CliVoice returns the file path. The floating window shows **Log on** or **Log off**. Ask the agent to turn CliVoice logging off when you are done. `CLIVOICE_LOG` can still enable logging automatically in each new server process.
 
 If OpenCode uses commented JSON or both global configuration files, the installer adds the talk command and asks you to register the server through OpenCode's MCP settings.
 
@@ -69,7 +69,9 @@ These are environment variables:
 
 - `CLIVOICE_LANGUAGES`: the languages you speak, such as `en,hi`. Text in the script of any other language is then taken for background noise and ignored. By default any language is accepted.
 - `CLIVOICE_HEADPHONES`: `1` if you use headphones, `0` if you use loudspeakers. Only needed if your device describes itself wrongly.
-- `CLIVOICE_WORDS`: names that it should know how to spell, such as `Kubernetes,FastAPI,Asha`. It already knows CLI, Codex, Claude, Gemini, MCP and GitHub.
+- `CLIVOICE_WORDS` replaces the default spelling hints `CLI Voice,Codex` with a list such as `Kubernetes,FastAPI,Asha`. An empty list disables hints.
+- `CLIVOICE_MICROPHONE`: part of the name of the microphone to use, such as `Webcam`, instead of the default one. Bluetooth earbuds sound like a telephone while their own microphone is open. With another microphone they keep their full quality.
+- `CLIVOICE_INPUT`: set to `verbatim` to keep hesitations and repeated words.
 - `CLIVOICE_LOG`: a folder for a log of what was heard, ignored and said, with times. Setting it enables logging when the server starts. If the variable is unset, `/log` or `$log` starts logging in the `logs` folder of the installation. The log stays on your computer and holds your words as text.
 - `CLIVOICE_OVERLAY`: set to `0` to hide the floating voice window. It opens with the microphone during a conversation and closes when the microphone closes.
 - `CLIVOICE_MODELS`: another folder for the speech models.
@@ -96,6 +98,6 @@ The program is `target/release/clivoice`. Only Windows has been built and run so
 cargo test
 ```
 
-Two tests need the downloaded models: `cargo test --release -- --ignored`. One of them also needs recordings of three people: put the WAV files from the [sherpa-onnx speaker model release](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) in a folder, and name it in `CLIVOICE_TEST_VOICES`. Set `CLIVOICE_MODELS` if they are not in your user data folder.
+Six tests need the downloaded models or a speaker: `cargo test --release -- --ignored`. One of them also needs recordings of three people: put the WAV files from the [sherpa-onnx speaker model release](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) in a folder, and name it in `CLIVOICE_TEST_VOICES`. Set `CLIVOICE_MODELS` if they are not in your user data folder.
 
 To test whole conversations without recording anyone, set `CLIVOICE_FAKE_MICROPHONE` to a WAV file. It is heard once, from the moment the microphone would have opened, and then silence. Leave quiet at the start for the greeting. Nothing is played aloud then. `CLIVOICE_FAKE_ECHO=0.3`, with `CLIVOICE_HEADPHONES=0`, lets it also hear the agent, as over loudspeakers. `clivoice learn` then reads that file too, and keeps the voice print next to it instead of replacing yours.

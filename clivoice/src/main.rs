@@ -5,6 +5,8 @@ mod install;
 mod log;
 mod models;
 mod overlay;
+mod picker;
+mod polish;
 mod server;
 mod speech;
 mod talk;
@@ -33,13 +35,47 @@ Commands:
   install [FOLDER]  Set up the speech models and connect installed coding agents
   setup             Only download the speech models (about 1.2 GB, once)
   status            Check the microphone, speaker, voice and speech model
+  voices            Preview and choose a natural voice
   learn             Learn your voice, to ignore other people. Records you once
   forget            Delete what it learned about your voice
   listen [SECONDS]  Print what you say. Stops when you do, or after SECONDS
   speak TEXT        Say TEXT aloud
   help              Show this message";
 
+/// Windows saves power on programs without a window of their own, by keeping them
+/// on its slowest cores. That made everything here take three times as long.
+#[cfg(windows)]
+fn run_at_full_speed() {
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
+        ProcessPowerThrottling, SetProcessInformation,
+    };
+    let state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: 0,
+    };
+    // SAFETY: the pointer and the size describe `state`, which outlives the call.
+    let result = unsafe {
+        SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            (&raw const state).cast(),
+            size_of_val(&state) as u32,
+        )
+    };
+    // Older versions of Windows do not have this, and work without it.
+    if let Err(error) = result {
+        crate::log::log!("SPEED", "Windows may save power on this program: {error}");
+    }
+}
+
+#[cfg(not(windows))]
+fn run_at_full_speed() {}
+
 fn main() -> Result<()> {
+    run_at_full_speed();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let never = CancellationToken::new();
@@ -71,6 +107,8 @@ fn main() -> Result<()> {
         }
         [] => tokio::runtime::Runtime::new()?.block_on(server::serve()),
         ["--voice-overlay"] => overlay::run(),
+        ["--voice-picker"] => overlay::run_picker(),
+        ["voices"] => picker::run(),
         ["install"] => install::install(None),
         ["install", folder] => install::install(Some(folder)),
         ["setup"] => models::install_all(),

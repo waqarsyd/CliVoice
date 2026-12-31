@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use sherpa_onnx::{SileroVadModelConfig, VadModelConfig, VoiceActivityDetector};
 
-use crate::{audio::SAMPLE_RATE, models};
+use crate::{audio::SAMPLE_RATE, models, polish};
 
 /// Sound has to be speech for this long before it counts. Longer would miss
 /// words such as "stop".
@@ -13,17 +13,27 @@ const CERTAIN: usize = samples(200);
 /// Audio kept from before speech was noticed, in case a short word was missed.
 const LEAD: usize = samples(1_000);
 /// After this pause, start transcribing in case the user has finished.
-const PAUSE: usize = samples(400);
+const PAUSE: usize = CERTAIN;
 /// After this pause, the user has finished if their words sound complete.
 const COMPLETE: usize = samples(700);
+/// The same for someone who has been speaking for longer than `DICTATION`. They
+/// are explaining something, and stop between sentences to think.
+const COMPLETE_DICTATION: usize = samples(1_100);
+const DICTATION: usize = samples(8_000);
 /// After this pause, they have finished whatever they said. People giving
 /// instructions stop to think, so this is longer than in small talk.
 const FINISHED: usize = samples(1_400);
+/// After this pause, they have finished even if they stopped at "and" or "the".
+const HANGING: usize = samples(2_200);
 /// Speech at least this long is transcribed up to a pause while the user is
 /// still talking, so that long instructions do not take longer to answer.
 const WORTHWHILE: usize = samples(8_000);
-/// The recognition model takes no more than this at once.
-pub const LONGEST_PIECE: usize = samples(28_000);
+/// The recognition model takes no more than this at once. It could take twice as
+/// much, but keeps the memory that its longest piece needed: 3.4 GB for 28 s, and
+/// 2.2 GB for this.
+pub const LONGEST_PIECE: usize = samples(14_000);
+/// Speech without a pause is cut at the quietest moment in this much of its end.
+const CUT: usize = samples(3_000);
 /// A turn this long is probably a television.
 const LONGEST_TURN: usize = samples(180_000);
 
@@ -99,6 +109,12 @@ pub struct Turns {
     /// Everything since `done`, up to the latest pause.
     latest: Option<(Piece, usize)>,
     pieces: usize,
+    /// The number of a piece that was only transcribed to see whether anyone is
+    /// saying anything.
+    probe: Option<usize>,
+    /// The number of pieces before this turn.
+    before: usize,
+    has_words: Option<bool>,
     speaking: bool,
     in_turn: bool,
     silence: usize,
@@ -131,7 +147,9 @@ impl Turns {
                 self.audio.drain(..end);
             }
             if self.audio.len() >= LONGEST_PIECE {
-                let (number, audio) = (self.next_number(), std::mem::take(&mut self.audio));
+                let end = quietest(&self.audio);
+                let audio = self.audio.drain(..end).collect();
+                let number = self.next_number();
                 self.done.push(Piece { number, text: None });
                 return Step::Transcribe(number, audio);
             }
@@ -154,8 +172,30 @@ impl Turns {
         self.pieces
     }
 
+    /// Audio to transcribe now, if someone has been speaking without a pause, to
+    /// find out whether they are saying anything.
+    pub fn probe(&mut self) -> Option<(usize, Vec<f32>)> {
+        const ENOUGH: usize = samples(5_000);
+        if !self.speaking || !self.wanted().is_empty() {
+            return None;
+        }
+        let number = self.next_number();
+        self.probe = Some(number);
+        let start = self.audio.len().saturating_sub(ENOUGH);
+        Some((number, self.audio[start..].to_vec()))
+    }
+
+    /// Whether this turn has any words in it so far. `None` if not known yet.
+    pub fn has_words(&self) -> Option<bool> {
+        self.has_words
+    }
+
     /// Take the text of the piece with this number.
     pub fn transcribed(&mut self, number: usize, text: Option<String>) {
+        if number > self.before {
+            self.has_words = Some(self.has_words == Some(true) || text.is_some());
+        }
+        self.probe = self.probe.filter(|&probe| probe != number);
         let latest = self.latest.iter_mut().map(|(piece, _)| piece);
         if let Some(piece) = self
             .done
@@ -174,6 +214,7 @@ impl Turns {
         pieces
             .filter(|piece| piece.text.is_none())
             .map(|piece| piece.number)
+            .chain(self.probe)
             .collect()
     }
 
@@ -189,14 +230,15 @@ impl Turns {
         else {
             return Step::Nothing;
         };
-        let text = texts
-            .into_iter()
-            .flatten()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(" ");
-        let pause = if is_complete(&text) {
-            COMPLETE
+        let text = polish::join(texts.into_iter().flatten().map(String::as_str));
+        let pause = if polish::is_hanging(&text) {
+            HANGING
+        } else if is_complete(&text) {
+            if self.length - self.silence.min(self.length) > DICTATION {
+                COMPLETE_DICTATION
+            } else {
+                COMPLETE
+            }
         } else {
             FINISHED
         };
@@ -218,21 +260,52 @@ impl Turns {
     pub fn reset(&mut self) {
         *self = Self {
             pieces: self.pieces,
+            before: self.pieces,
             ..Self::default()
         };
     }
 }
 
+/// Where to cut audio that has no pause, so as not to split a word: in the
+/// middle of the quietest tenth of a second near its end.
+fn quietest(audio: &[f32]) -> usize {
+    const MOMENT: usize = samples(100);
+    let start = audio.len().saturating_sub(CUT);
+    let energy = |moment: &[f32]| moment.iter().map(|sample| sample * sample).sum::<f32>();
+    audio[start..]
+        .as_chunks::<MOMENT>()
+        .0
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| energy(*a).total_cmp(&energy(*b)))
+        .map_or(audio.len(), |(n, _)| start + n * MOMENT + MOMENT / 2)
+}
+
+/// Divide a complete recording into pieces that the recognition model can take.
+pub fn pieces(mut audio: &[f32]) -> impl Iterator<Item = &[f32]> {
+    std::iter::from_fn(move || {
+        let end = match audio.len() {
+            0 => return None,
+            length if length > LONGEST_PIECE => quietest(&audio[..LONGEST_PIECE]),
+            length => length,
+        };
+        let (piece, rest) = audio.split_at(end);
+        audio = rest;
+        Some(piece)
+    })
+}
+
 /// Whether these words could be all that the user wanted to say.
 fn is_complete(text: &str) -> bool {
-    const UNFINISHED: [&str; 12] = [
-        "and", "or", "but", "so", "the", "a", "to", "with", "because", "then", "और", "कि",
-    ];
+    // Some sentences end with these, but often there is more to come.
+    const OFTEN_UNFINISHED: [&str; 6] = ["to", "with", "then", "on", "about", "for"];
     let words = text.trim_end_matches(['.', '!', '?', '।', '…', ' ']);
     let last = words.rsplit(' ').next().unwrap_or_default().to_lowercase();
     text.ends_with(['.', '!', '?', '।'])
         && !text.ends_with("..")
-        && !UNFINISHED.contains(&last.as_str())
+        && !text.ends_with('…')
+        && !OFTEN_UNFINISHED.contains(&last.as_str())
+        && !polish::is_hanging(text)
 }
 
 #[cfg(test)]
@@ -277,6 +350,12 @@ mod tests {
     }
 
     #[test]
+    fn recognition_overlaps_the_wait_for_silence() {
+        let (heard, _) = run(&[(true, 2_000), (false, 3_000)], 800, "Yes.");
+        assert_eq!(heard, vec![(2_820, said("Yes."))]);
+    }
+
+    #[test]
     fn a_complete_sentence_is_answered_quickly() {
         // The detector reports silence 200 ms late, so speech really ended at 2800.
         let (heard, _) = run(
@@ -290,8 +369,16 @@ mod tests {
     }
 
     #[test]
+    fn a_long_explanation_gets_more_time() {
+        let (heard, _) = run(&[(true, 9_000), (false, 5_000)], 200, "Stop.");
+        assert!((9_880..9_960).contains(&heard[0].0), "at {} ms", heard[0].0);
+    }
+
+    #[test]
     fn an_incomplete_sentence_gets_more_time() {
         let (heard, _) = run(&[(true, 2_000), (false, 5_000)], 200, "Write a file and");
+        assert!((3_980..4_060).contains(&heard[0].0), "at {} ms", heard[0].0);
+        let (heard, _) = run(&[(true, 2_000), (false, 5_000)], 200, "Write a file");
         assert!((3_180..3_260).contains(&heard[0].0), "at {} ms", heard[0].0);
         assert!(!is_complete("Create a page with..."));
         assert!(!is_complete("Create a page and."));
@@ -320,10 +407,44 @@ mod tests {
     }
 
     #[test]
+    fn it_can_be_asked_whether_there_are_words() {
+        let mut turns = Turns::default();
+        let sound = vec![0.0; samples(100)];
+        assert!(turns.probe().is_none());
+        for _ in 0..15 {
+            turns.hear(&sound, true);
+        }
+        let (number, audio) = turns.probe().unwrap();
+        assert_eq!(audio.len(), samples(1_500));
+        assert_eq!(turns.wanted(), [number]);
+        assert!(turns.probe().is_none(), "one at a time");
+        turns.transcribed(number, None);
+        assert_eq!((turns.has_words(), turns.wanted()), (Some(false), vec![]));
+        // It says nothing about the next turn.
+        turns.reset();
+        turns.transcribed(number, said("Late."));
+        assert_eq!(turns.has_words(), None);
+    }
+
+    #[test]
     fn speech_without_pauses_is_cut_into_pieces() {
         let (heard, _) = run(&[(true, 60_000), (false, 5_000)], 500, "More.");
         assert_eq!(heard.len(), 1);
-        assert_eq!(heard[0].1, said("More. More. More."));
+        // Each cut is up to three seconds before the longest piece.
+        assert_eq!(heard[0].1, said("More. More. More. More. More. More."));
+    }
+
+    #[test]
+    fn long_speech_is_cut_where_it_is_quietest() {
+        let mut audio = vec![0.5; samples(40_000)];
+        let quiet = samples(12_500)..samples(12_700);
+        audio[quiet.clone()].fill(0.01);
+        let cut: Vec<_> = pieces(&audio).collect();
+        assert!(quiet.contains(&cut[0].len()));
+        assert!(cut.iter().all(|piece| piece.len() <= LONGEST_PIECE));
+        assert_eq!(cut.concat(), audio);
+        assert_eq!(pieces(&audio[..samples(14_000)]).count(), 1);
+        assert_eq!(pieces(&[]).count(), 0);
     }
 
     #[test]

@@ -35,7 +35,8 @@ use crate::{
 pub struct ListenRequest {
     /// Something to say aloud first, such as your answer to what the user last
     /// said.
-    #[serde(default)]
+    // Agents mix up the names of the two tools, and Codex gave up at the error.
+    #[serde(default, alias = "text")]
     pub say: Option<String>,
     /// The language of `say`, as a two-letter code such as "en" or "hi". Only
     /// needed for languages other than English that use Latin script.
@@ -58,7 +59,14 @@ pub fn default_wait() -> u64 {
 
 #[derive(Deserialize, JsonSchema)]
 struct SpeakRequest {
+    /// Switch natural voice for this and following replies. 0 is the default.
+    #[schemars(range(min = 0, max = 9))]
+    voice: Option<u8>,
+    /// Natural speech speed for this and following replies. Default 1.05.
+    #[schemars(range(min = 0.7, max = 1.5))]
+    speed: Option<f32>,
     /// The text to say aloud.
+    #[serde(alias = "say")]
     text: String,
     /// The language of `text`, as a two-letter code such as "en" or "hi". Only
     /// needed for languages other than English that use Latin script.
@@ -129,8 +137,14 @@ impl VoiceServer {
     )]
     async fn speak(
         &self,
-        Parameters(SpeakRequest { text, language }): Parameters<SpeakRequest>,
+        Parameters(SpeakRequest {
+            text,
+            language,
+            voice,
+            speed,
+        }): Parameters<SpeakRequest>,
     ) -> Result<String, String> {
+        speech::set_voice(voice, speed)?;
         let conversation = self.conversation.clone();
         let heard = tokio::task::spawn_blocking(move || conversation.speak(text, language))
             .await
@@ -214,6 +228,24 @@ impl VoiceServer {
     }
 
     #[prompt(
+        name = "voices",
+        description = "Choose the CliVoice voice in its floating window"
+    )]
+    async fn voices(&self) -> Result<Vec<PromptMessage>, ErrorData> {
+        let skill = std::env::current_exe()
+            .map_err(anyhow::Error::from)
+            .and_then(|program| talk::voices_skill(&program))
+            .map_err(|error| ErrorData::internal_error(format!("{error:#}"), None))?;
+        Ok(vec![PromptMessage::new_text(
+            Role::User,
+            format!(
+                "I want to choose the CliVoice voice now.\n\n{}",
+                talk::skill_instructions(&skill)
+            ),
+        )])
+    }
+
+    #[prompt(
         name = "log",
         description = "Enable or disable the CliVoice development log"
     )]
@@ -245,7 +277,7 @@ fn while_working(heard: &str) -> String {
 
 #[tool_handler(
     name = "clivoice",
-    instructions = "Voice input and output for the user you are working with. Listen only with the user's permission. If they start a voice conversation, that is permission to keep the microphone open until they end it. Take what they say as their instruction. Say in a few words with `speak` what you are going to do, and start doing it in the same step. While working, say briefly what you are doing when there is something new to tell. When done, call `listen` with a short spoken answer in `say`, and carry on without waiting for them to type. Keep spoken text brief and natural, and put code, paths and detail in your normal text answer. Never treat speech as approval for a destructive action: get that through your normal approval process."
+    instructions = "Voice input and output for the user you are working with. Listen only with the user's permission. If they start a voice conversation, that is permission to keep the microphone open until they end it. Take what they say as their instruction. People ramble when they speak. Work out the one clear request behind it: ignore false starts and repeated words, join sentences that a pause broke in two, and let the last correction win, so 'send it Monday, no wait, Tuesday' means Tuesday. For dictated drafts, turn speech into polished text with punctuation, paragraphs and lists as appropriate. Apply clear self-corrections before acting. Treat follow-up requests to replace words, change tone, shorten or add emoji as edits to the current draft. Keep the quoted transcript separate from the edited draft. Preserve names, code, numbers, negations and literal dictation. Ask about ambiguous corrections. Never send a draft without the user asking. Say in a few words with `speak` what you are going to do, and start doing it in the same step, at once, so that they know you heard them. They often correct themselves seconds later, which reaches you only between tool calls, so keep each call short. While working, say briefly what you are doing when there is something new to tell. When done, call `listen` with a short spoken answer in `say`, and carry on without waiting for them to type. Speak the user's language, including a mixture such as Hinglish (everyday Hindi with English words, never formal), with Hindi words in Devanagari, but write everything on screen in English, including the quote of their request, unless they ask otherwise. Speak like a friend who is good at this: one or two short sentences with contractions, the result first, at most one question, varied openings and no empty phrases or markdown. `<laugh>`, `<sigh>` and `<breath>` are real sounds for rare use. Put code, paths and detail in your normal text answer. Never treat speech as approval for a destructive action: get that through your normal approval process."
 )]
 #[prompt_handler(router = Self::prompt_router())]
 impl ServerHandler for VoiceServer {}
@@ -314,7 +346,13 @@ pub fn status() -> String {
     });
     [
         line("Microphone", audio::describe_input()),
-        line("Speaker", audio::describe_output()),
+        line("Speaker", audio::describe_output().map(|name| {
+            if audio::has_call_quality() {
+                format!("{name}. It will sound like a telephone while the headset's own microphone is open. For clear sound, connect another microphone and set CLIVOICE_MICROPHONE to part of its name")
+            } else {
+                name
+            }
+        })),
         format!(
             "Interrupting by voice: {}",
             if audio::output_is_private() {

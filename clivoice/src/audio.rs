@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -68,11 +68,50 @@ fn keep_trying<T>(cancel: &CancellationToken, open: impl Fn() -> Result<T>) -> R
     }
 }
 
+/// The microphone named by CLIVOICE_MICROPHONE, or part of its name. `None` if it
+/// is not set or not connected, so that the default one is used.
+fn chosen_input() -> Option<Device> {
+    let wanted = std::env::var("CLIVOICE_MICROPHONE")
+        .ok()?
+        .trim()
+        .to_lowercase();
+    if wanted.is_empty() {
+        return None;
+    }
+    cpal::default_host().input_devices().ok()?.find(|device| {
+        device
+            .description()
+            .is_ok_and(|about| about.name().to_lowercase().contains(&wanted))
+    })
+}
+
+/// Whether listening makes everything sound like a telephone. A Bluetooth
+/// headset has to do so while its own microphone is open.
+pub fn has_call_quality() -> bool {
+    if fake_microphone().is_some() {
+        return false;
+    }
+    let Ok((input, config)) = default_input() else {
+        return false;
+    };
+    let product = |device: &Device| {
+        let name = device.description().ok()?.name().to_owned();
+        Some(name.rsplit_once('(')?.1.to_owned())
+    };
+    config.sample_rate() <= 16_000
+        && product(&input).is_some_and(|input| {
+            default_output().is_ok_and(|output| product(&output) == Some(input))
+        })
+}
+
 fn default_input() -> Result<(Device, SupportedStreamConfig)> {
     prepare_thread();
-    let device = cpal::default_host().default_input_device().context(
-        "No microphone found. Connect one and make it the default input device in the system sound settings",
-    )?;
+    let device = match chosen_input() {
+        Some(device) => device,
+        None => cpal::default_host().default_input_device().context(
+            "No microphone found. Connect one and make it the default input device in the system sound settings",
+        )?,
+    };
     let config = device
         .default_input_config()
         .context("The default microphone could not be opened")?;
@@ -299,6 +338,20 @@ pub fn loudness(samples: &[f32]) -> f32 {
         .log10()
 }
 
+// Only the energy of the buffer handed to the device, never queued speech.
+static OUTPUT_LEVEL: AtomicU8 = AtomicU8::new(0);
+
+pub(crate) fn output_level() -> u8 {
+    OUTPUT_LEVEL.load(Ordering::Relaxed)
+}
+
+pub(crate) fn energy(samples: &[f32]) -> u8 {
+    let power = samples.iter().map(|s| s * s).sum::<f32>() / samples.len().max(1) as f32;
+    ((power.log10() * 10. + 56.) * (31. / 44.))
+        .round()
+        .clamp(0., 31.) as u8
+}
+
 /// How loud the voice in `samples` is, and the quiet around it, in decibels. A
 /// voice close to the microphone stands out more than one across the room.
 pub fn voice_and_background(samples: &[f32]) -> (f32, f32) {
@@ -335,6 +388,8 @@ struct Playback {
 }
 
 impl Speaker {
+    /// Sound fades out and in over this long, because a sudden stop clicks.
+    const FADE: f32 = 0.03;
     /// Sound that has left the queue takes this long to be heard.
     const LATENCY: Duration = Duration::from_millis(250);
 
@@ -371,6 +426,11 @@ impl Speaker {
         self.playback.lock().unwrap().queue.extend(samples);
     }
 
+    /// How many seconds of sound are still to be played.
+    pub fn seconds_left(&self) -> f32 {
+        self.playback.lock().unwrap().queue.len() as f32 / self.rate as f32
+    }
+
     /// Wait until everything queued has been heard, or until `cancel` fires,
     /// which discards the rest. Returns how many seconds were not heard. If the
     /// device changes, carry on from the same point on the new one.
@@ -382,7 +442,13 @@ impl Speaker {
                 let mut playback = self.playback.lock().unwrap();
                 if cancel.is_cancelled() {
                     let unheard = playback.queue.len() as f32 / self.rate as f32;
-                    playback.queue.clear();
+                    let fade = (self.rate as f32 * Self::FADE) as usize;
+                    // Sound that is paused has faded out already.
+                    let is_paused = self.paused.load(Ordering::Relaxed);
+                    playback.queue.truncate(if is_paused { 0 } else { fade });
+                    for (n, sample) in playback.queue.iter_mut().enumerate() {
+                        *sample *= 1.0 - n as f32 / fade as f32;
+                    }
                     return Ok(unheard);
                 }
                 (playback.queue.len(), playback.error.take())
@@ -429,22 +495,31 @@ where
     let mut recorder = Recorder::new(config.sample_rate());
     let mut played = Vec::new();
     let is_silent = fake_microphone().is_some();
+    let fade = 1.0 / (config.sample_rate() as f32 * Speaker::FADE);
+    let mut volume = 1.0_f32;
     device
         .build_output_stream(
             (*config).into(),
             move |data: &mut [T], _: &_| {
                 played.clear();
-                if paused.load(Ordering::Relaxed) {
+                let is_paused = paused.load(Ordering::Relaxed);
+                if is_paused && volume == 0.0 {
                     data.fill(T::from_sample(0.0));
                     played.resize(data.len() / channels, 0.0);
                 } else {
                     let mut playback = on_data.lock().unwrap();
                     for frame in data.chunks_mut(channels) {
-                        let sample = playback.queue.pop_front().unwrap_or(0.0);
+                        volume = if is_paused {
+                            (volume - fade).max(0.0)
+                        } else {
+                            (volume + fade).min(1.0)
+                        };
+                        let sample = playback.queue.pop_front().unwrap_or(0.0) * volume;
                         frame.fill(T::from_sample(if is_silent { 0.0 } else { sample }));
                         played.push(sample);
                     }
                 }
+                OUTPUT_LEVEL.store(energy(&played), Ordering::Relaxed);
                 recorder.note(&played);
             },
             move |error: cpal::Error| {
@@ -598,6 +673,15 @@ fn gcd(a: u32, b: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn meter_tracks_quiet_and_loud_speech() {
+        use super::energy;
+        assert_eq!(energy(&[0.; 256]), 0);
+        assert_eq!(energy(&[]), 0);
+        assert!(energy(&[0.01, -0.01]) > 0);
+        assert!(energy(&[0.1, -0.1]) > energy(&[0.01, -0.01]));
+        assert_eq!(energy(&[1.]), 31);
+    }
     use super::*;
 
     fn tone(hz: f64, rate: u32, seconds: f64) -> Vec<f32> {

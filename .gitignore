@@ -1,5 +1,6 @@
 # Local CliVoice data and generated executable
 /app/clivoice.exe
+/app/clivoice-previous*.exe
 /app/logs/
 /app/models/
 my-voice.txt

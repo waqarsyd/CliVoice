@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CliVoice floating window: designs to compare</title>
+<style>
+:root{
+  --s:#3b82f6; --s-ink:#fff; --lv:0; --scale:1;
+  --page:#d9dcd6; --ink:#1b1e1a; --soft:#5a6058; --line:#b9beb5;
+  font-family:"Segoe UI",system-ui,-apple-system,sans-serif;
+}
+body[data-state=listening]{--s:#3b82f6;--deep:#1d4fb8}
+body[data-state=hearing]{--s:#10b981;--deep:#04694a}
+body[data-state=working]{--s:#8b5cf6;--deep:#5a2fc4}
+body[data-state=speaking]{--s:#ec4899;--deep:#a81863}
+body[data-state=muted]{--s:#ef4444;--deep:#a81d1d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);line-height:1.45}
+button{font:inherit;color:inherit;cursor:pointer}
+:focus-visible{outline:3px solid #1b1e1a;outline-offset:2px}
+
+header{padding:36px 32px 18px;max-width:1500px;margin:auto}
+h1{font-size:30px;line-height:1.15;margin:0 0 8px;font-weight:650;letter-spacing:-.01em;text-wrap:balance}
+header p{margin:0;max-width:66ch;color:var(--soft)}
+
+.bar{position:sticky;top:0;z-index:20;background:var(--page);border-block:1px solid var(--line)}
+.bar>div{max-width:1500px;margin:auto;padding:12px 32px;display:flex;flex-wrap:wrap;gap:12px 28px;align-items:center}
+.set{display:flex;align-items:center;gap:8px;font-size:14px}
+.set>span{color:var(--soft)}
+.seg{display:flex;border:1px solid var(--ink);border-radius:8px;overflow:hidden}
+.seg button{border:0;background:none;padding:7px 12px;border-left:1px solid var(--ink)}
+.seg button:first-child{border-left:0}
+.seg button[aria-pressed=true]{background:var(--ink);color:#fff}
+.seg button:focus-visible{outline-offset:-4px}
+input[type=range]{width:130px;accent-color:var(--ink)}
+
+main{max-width:1500px;margin:auto;padding:28px 32px 60px;display:grid;gap:34px 26px;grid-template-columns:repeat(auto-fill,minmax(min(400px,100%),1fr))}
+article h2{margin:12px 0 2px;font-size:19px;font-weight:650;display:flex;gap:10px;align-items:baseline}
+article h2 b{font-size:26px;font-weight:700;min-width:22px;font-variant-numeric:tabular-nums}
+article p{margin:0;color:var(--soft);font-size:14.5px;max-width:52ch}
+
+/* The terminal behind the window */
+.term{position:relative;height:290px;border-radius:10px;overflow:hidden;background:#0c0e12;color:#aeb6c2;font:12.5px/1.6 Consolas,"Cascadia Mono",Menlo,monospace}
+.term pre{margin:0;padding:14px 16px;font:inherit;white-space:pre}
+.term i{font-style:normal;color:#7fd1a0}.term u{text-decoration:none;color:#8ab4ff}.term s{text-decoration:none;color:#e6a56e}
+body[data-back=light] .term{background:#fbfbfa;color:#444b55}
+body[data-back=light] .term i{color:#1b7f4b}body[data-back=light] .term u{color:#2459c4}body[data-back=light] .term s{color:#a85a14}
+.spot{position:absolute;right:20px;bottom:18px;transform:scale(var(--scale));transform-origin:100% 100%}
+
+/* Shared parts */
+.w{position:relative;width:328px;height:174px;font-family:"Segoe UI",system-ui,sans-serif;user-select:none}
+.mic{border:0;background:none;padding:0;display:grid;place-items:center;border-radius:50%;width:38px;height:38px;flex:none}
+.mic svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+.mic .slash{display:none}
+body[data-state=muted] .mic .slash{display:block}
+.log{display:inline-flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap}
+.log::before{content:"";width:8px;height:8px;border-radius:50%;background:#f59e0b;flex:none}
+.log::after{content:"Log on"}
+body[data-log=off] .log::before{background:none;box-shadow:inset 0 0 0 1.5px currentColor}
+body[data-log=off] .log::after{content:"Log off"}
+.x{border:0;background:none;font-size:18px;line-height:1;width:28px;height:28px;padding:0;border-radius:6px}
+.bars{display:flex;align-items:center;gap:3px}
+.bars span{flex:1;min-width:2px;height:100%;border-radius:2px;background:currentColor;transform:scaleY(.08)}
+
+/* 0 current */
+.d0{border-radius:28px;color:#fff;overflow:hidden;text-align:center;background:
+  radial-gradient(60% calc(34% + var(--lv)*50%) at 45% 100%,#4aa3ff,transparent),
+  radial-gradient(40% calc(40% + var(--lv)*50%) at 100% 100%,#9a78f0,transparent),
+  radial-gradient(40% calc(40% + var(--lv)*50%) at 0 100%,#2f68e0,transparent),#121318}
+.d0 .mic{position:absolute;left:10px;top:8px;background:#ffffff1c}
+.d0 .log{position:absolute;top:12px;left:50%;transform:translateX(-50%);background:#0007;border-radius:11px;padding:2px 10px}
+.d0 .x{position:absolute;right:7px;top:7px}
+.d0 h3{margin:0;padding-top:42px;font-size:28px;font-weight:400}
+.d0 .st{margin-top:3px;font-size:15px}
+.d0 .ch{position:absolute;left:96px;top:122px;width:136px;height:34px;border:1px solid #fff7;border-radius:17px;background:#0006;font-size:14px}
+
+/* 1 paper */
+.d1{background:#fffdf7;color:#1c1a16;border-radius:14px;box-shadow:0 0 0 1px #0003,0 14px 34px #0009;padding:14px 16px;display:grid;grid-template-rows:auto 1fr auto}
+.d1 .row{display:flex;align-items:center;justify-content:space-between}
+.d1 .st{font-size:21px;font-weight:650;letter-spacing:-.01em}
+.d1 .bars{height:52px;color:var(--s);align-self:center}
+.d1 .mic{background:#1c1a16;color:#fff;width:36px;height:36px}
+body[data-state=muted] .d1 .mic{background:var(--s)}
+.d1 .ch{border:0;background:none;padding:4px 0;font-size:14px;text-decoration:underline;text-underline-offset:3px}
+
+/* 2 capsule */
+.d2{height:56px;border-radius:28px;background:#fff;color:#15171c;box-shadow:0 0 0 3px var(--s),0 10px 26px #0009;display:flex;align-items:center;gap:10px;padding:0 14px 0 9px}
+.d2 .mic{background:var(--s);color:#fff}
+.d2 .st{font-size:15px;font-weight:600;white-space:nowrap}
+.d2 .bars{height:26px;flex:1;color:var(--s)}
+.d2 .log{font-size:11px;color:#50545e}
+
+/* 3 signal */
+.d3{background:var(--deep);color:#fff;border-radius:20px;overflow:hidden;box-shadow:0 12px 30px #0008,inset 0 0 0 2px #ffffff40;transition:background .25s}
+.d3 .fill{position:absolute;inset:0;background:var(--s);transform-origin:bottom;transform:scaleY(calc(.1 + var(--lv)*.8));opacity:.75}
+.d3 .st{position:absolute;left:18px;bottom:44px;font-size:37px;font-weight:700;letter-spacing:-.025em;line-height:1}
+.d3 .mic{position:absolute;left:14px;top:13px;background:#fff;color:var(--deep)}
+.d3 .log{position:absolute;right:46px;top:23px}
+.d3 .x{position:absolute;right:10px;top:18px}
+.d3 .ch{position:absolute;left:18px;bottom:12px;border:0;background:none;padding:3px 0;font-size:14px}
+
+/* 4 orb */
+.d4{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:10px;width:190px;margin-left:auto}
+.d4 .orb{position:relative;width:112px;height:112px;border:0;padding:0;border-radius:50%;color:#fff;display:grid;place-items:center;
+  background:radial-gradient(circle at 34% 28%,#fff 0 4%,color-mix(in srgb,var(--s) 45%,#fff) 22%,var(--s) 52%,var(--deep) 100%);
+  box-shadow:0 0 0 3px #fff,0 0 calc(16px + var(--lv)*44px) calc(4px + var(--lv)*14px) var(--s);transform:scale(calc(.9 + var(--lv)*.12))}
+.d4 .orb svg{width:38px;height:38px;fill:none;stroke:#fff;stroke-width:2;stroke-linecap:round}
+.d4 .orb .slash{display:none}body[data-state=muted] .d4 .orb .slash{display:block}
+.d4 .tag{background:#fff;color:#15171c;border-radius:16px;padding:5px 13px;font-size:13px;font-weight:600;display:flex;gap:11px;align-items:center;box-shadow:0 4px 14px #0007;white-space:nowrap}
+.d4 .log{font-weight:400}
+
+/* 5 bright edge */
+.d5{border-radius:22px;padding:4px;background:conic-gradient(from var(--turn,0deg),var(--s),#fff 12%,var(--s) 26%,var(--deep) 55%,var(--s));box-shadow:0 0 calc(12px + var(--lv)*34px) calc(1px + var(--lv)*8px) var(--s)}
+.d5>div{height:100%;border-radius:18px;background:#1e222d;color:#fff;padding:12px 14px;display:grid;grid-template-rows:auto 1fr auto}
+.d5 .row{display:flex;align-items:center;justify-content:space-between}
+.d5 .mic{background:#ffffff1f}body[data-state=muted] .d5 .mic{background:var(--s)}
+.d5 .st{font-size:25px;font-weight:600;align-self:center;text-align:center}
+.d5 .ch{border:1px solid #fff6;background:none;border-radius:8px;padding:4px 11px;font-size:13px}
+.d5 .bars{height:24px;width:120px;color:var(--s)}
+
+/* 6 meter */
+.d6{background:#2c211a;border-radius:12px;padding:9px;box-shadow:0 12px 30px #000a,inset 0 0 0 1px #6b5444}
+.d6 .face{position:relative;height:114px;border-radius:7px;overflow:hidden;background:#f6e7c1;color:#2a1c10}
+.d6 .face svg{position:absolute;inset:0;width:100%;height:100%}
+.d6 .st{position:absolute;left:0;right:0;bottom:7px;width:fit-content;margin:auto;padding:1px 9px;background:#f6e7c1;font-size:15px;font-weight:650}
+.d6 .needle{transform-origin:155px 128px;transform:rotate(calc(-46deg + var(--lv)*88deg))}
+.d6 .row{display:flex;align-items:center;justify-content:space-between;color:#f6e7c1;height:42px;padding:3px 4px 0}
+.d6 .mic{width:32px;height:32px;background:#f6e7c1;color:#2a1c10}
+body[data-state=muted] .d6 .mic{background:var(--s);color:#fff}
+.d6 .ch{border:0;background:none;padding:4px;font-size:13px}
+
+/* 7 buddy */
+.d7{width:250px;margin-left:auto}
+.d7 .body{position:absolute;right:0;bottom:0;width:132px;height:122px;border:4px solid #fff;border-radius:52px 52px 40px 40px;background:var(--s);box-shadow:0 10px 26px #0009;padding:0;color:#10131a;transition:background .25s}
+.d7 .eye{position:absolute;top:37px;width:19px;height:25px;border-radius:50%;background:#fff}
+.d7 .eye::after{content:"";position:absolute;left:5px;top:8px;width:10px;height:12px;border-radius:50%;background:#10131a}
+.d7 .eye.l{left:31px}.d7 .eye.r{right:31px}
+.d7 .mouth{position:absolute;left:50%;top:75px;width:34px;height:20px;margin-left:-17px;border-radius:6px 6px 17px 17px;background:#10131a;transform-origin:top;transform:scaleY(.2)}
+body[data-state=speaking] .d7 .mouth{transform:scaleY(calc(.15 + var(--lv)))}
+body[data-state=working] .d7 .eye::after{top:2px}
+body[data-state=hearing] .d7 .eye{transform:scale(1.2)}
+body[data-state=muted] .d7 .eye{height:4px;top:49px}body[data-state=muted] .d7 .eye::after{display:none}
+.d7 .say{position:absolute;right:112px;top:4px;background:#fff;color:#15171c;border-radius:14px 14px 3px 14px;padding:7px 13px;font-size:14px;font-weight:600;white-space:nowrap;box-shadow:0 5px 16px #0007}
+.d7 .log{display:flex;font-weight:400;color:#50545e}
+
+/* 8 strip */
+.d8{width:58px;height:236px;margin-left:auto;background:#fff;color:#15171c;border-radius:16px;box-shadow:0 0 0 1px #0003,0 12px 30px #000a;display:flex;flex-direction:column;align-items:center;padding:9px 0 10px;gap:9px}
+.d8 .mic{background:var(--s);color:#fff}
+.d8 .col{flex:1;width:18px;border-radius:9px;background:#e5e7ec;position:relative;overflow:hidden}
+.d8 .col::after{content:"";position:absolute;inset:0;border-radius:9px;background:var(--s);transform-origin:bottom;transform:scaleY(calc(.08 + var(--lv)*.9))}
+.d8 .st{font-size:11px;font-weight:650;text-align:center;line-height:1.15}
+.d8 .log{flex-direction:column;gap:3px;font-size:10.5px;color:#50545e}
+
+footer{max-width:1500px;margin:auto;padding:0 32px 48px;color:var(--soft);font-size:14px}
+</style>
+</head>
+<body data-state="listening" data-log="on" data-back="dark">
+<header>
+  <h1>Floating window: eight designs to compare</h1>
+  <p>Each one sits over a terminal, as it would while you work. Number 0 is the window you have now. Switch the state to see how each design changes, then say the number you like.</p>
+</header>
+
+<div class="bar"><div>
+  <div class="set"><span id="l1">State</span><div class="seg" role="group" aria-labelledby="l1" data-for="state">
+    <button data-v="listening">Listening</button><button data-v="hearing">Hearing you</button><button data-v="working">Working</button><button data-v="speaking">Speaking</button><button data-v="muted">Muted</button></div></div>
+  <div class="set"><span id="l2">Log</span><div class="seg" role="group" aria-labelledby="l2" data-for="log"><button data-v="on">On</button><button data-v="off">Off</button></div></div>
+  <div class="set"><span id="l3">Terminal</span><div class="seg" role="group" aria-labelledby="l3" data-for="back"><button data-v="dark">Dark</button><button data-v="light">Light</button></div></div>
+  <label class="set"><span>Size</span><input id="size" type="range" min="50" max="100" value="100"><output id="pct">100%</output></label>
+</div></div>
+
+<main id="grid"></main>
+<footer>The movement is simulated. This page does not use the microphone.</footer>
+
+<script>
+const mic='<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/><path class="slash" d="M4 4l16 16"/></svg>';
+const M=`<button class="mic" aria-label="Mute or unmute">${mic}</button>`, L='<span class="log"></span>', X='<button class="x" aria-label="Hide">×</button>';
+const S='<span class="st"></span>', bars=n=>`<div class="bars" aria-hidden="true">${'<span></span>'.repeat(n)}</div>`;
+const ticks=[...Array(11)].map((_,i)=>{const a=(-46+i*8.8)*Math.PI/180,r=i%5?92:86,x=155+Math.sin(a)*100,y=128-Math.cos(a)*100;
+  return `<path d="M${155+Math.sin(a)*r} ${128-Math.cos(a)*r}L${x} ${y}" stroke="${i>7?'#c2321d':'#2a1c10'}" stroke-width="2"/>`}).join('');
+const designs=[
+ ['Current','Dark with a glow at the bottom, so its upper half blends into a dark terminal.',
+  `<div class="w d0">${M}${L}${X}<h3>Voice 7</h3><div class="st"></div><button class="ch">Choose voice</button></div>`],
+ ['Paper','A light card with dark text. The strongest contrast with a dark terminal, and calm to look at.',
+  `<div class="w d1"><div class="row">${S}${X}</div>${bars(34)}<div class="row">${M}<button class="ch">Voice 7</button>${L}</div></div>`],
+ ['Capsule','One slim line with a coloured outline. Covers a third of the space of the current window.',
+  `<div class="w d2">${M}${S}${bars(12)}${L}</div>`],
+ ['Signal','The whole card takes the colour of the state, so you know it without reading. It fills up with the sound.',
+  `<div class="w d3"><div class="fill"></div>${M}${L}${X}${S}<button class="ch">Voice 7</button></div>`],
+ ['Orb','No card at all, only a glowing ball that grows with the voice. Click it to mute.',
+  `<div class="w d4"><button class="orb" data-mute aria-label="Mute or unmute">${mic}</button><div class="tag">${S}${L}</div></div>`],
+ ['Bright edge','Closest to the current one, but with a lighter card and a bright moving border around it.',
+  `<div class="w d5"><div><div class="row">${M}${L}${X}</div>${S}<div class="row"><button class="ch">Voice 7</button>${bars(18)}</div></div></div>`],
+ ['Meter','An old studio sound meter. The needle follows your voice and the reply.',
+  `<div class="w d6"><div class="face"><svg viewBox="0 0 310 114" aria-hidden="true">${ticks}<path class="needle" d="M155 128V36" stroke="#c2321d" stroke-width="2.5"/></svg>${S}</div><div class="row">${M}<button class="ch">Voice 7</button>${L}</div></div>`],
+ ['Buddy','A small character. It looks up while working, opens its mouth to speak and shuts its eyes when muted.',
+  `<div class="w d7"><div class="say">${S}${L}</div><button class="body" data-mute aria-label="Mute or unmute"><span class="eye l"></span><span class="eye r"></span><span class="mouth"></span></button></div>`],
+ ['Side strip','A narrow strip for the edge of the screen. Hardly covers any code, so it suits a small screen.',
+  `<div class="w d8">${M}<div class="col"></div>${S}${L}</div>`],
+];
+const code=`<u>&gt;</u> Add a dark mode switch to the settings page
+
+  I'll add the switch and save the choice.
+
+  <i>Update</i>(src/settings.ts)
+    12   const theme = load("theme") ?? "light";
+    13 <i>+ document.body.dataset.theme = theme;</i>
+    14 <i>+ toggle.checked = theme === "dark";</i>
+    15   toggle.addEventListener("change", save);
+
+  <i>Run</i>(npm test)
+    <s>PASS</s>  settings.test.ts   14 passed
+    <s>PASS</s>  theme.test.ts       6 passed`;
+document.getElementById('grid').innerHTML=designs.map(([n,t,h],i)=>
+ `<article><div class="term"><pre aria-hidden="true">${code}</pre><div class="spot">${h}</div></div><h2><b>${i}</b>${n}</h2><p>${t}</p></article>`).join('');
+
+const words={listening:'Listening',hearing:'Hearing you',working:'Working',speaking:'Speaking',muted:'Muted'};
+const body=document.body;let before='listening';
+function set(key,value){
+  if(key==='state'&&value==='muted'&&body.dataset.state!=='muted')before=body.dataset.state;
+  body.dataset[key]=value;
+  document.querySelectorAll(`[data-for=${key}] button`).forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===value));
+  if(key==='state')document.querySelectorAll('.st').forEach(e=>e.textContent=words[value]);
+}
+document.querySelectorAll('.seg').forEach(g=>g.addEventListener('click',e=>e.target.dataset.v&&set(g.dataset.for,e.target.dataset.v)));
+document.querySelectorAll('.mic,[data-mute]').forEach(b=>b.addEventListener('click',()=>set('state',body.dataset.state==='muted'?before:'muted')));
+for(const key of ['state','log','back'])set(key,body.dataset[key]);
+const size=document.getElementById('size');
+size.addEventListener('input',()=>{body.style.setProperty('--scale',size.value/100);document.getElementById('pct').textContent=size.value+'%'});
+
+// A made-up voice: syllables in phrases, with short pauses.
+const still=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const groups=[...document.querySelectorAll('.bars')].map(g=>[...g.children]);
+let level=0;
+function frame(ms){
+  const t=ms/1000,s=body.dataset.state;
+  const talk=Math.max(0,Math.sin(t*1.3)+.75)/1.75*(.45+.55*Math.abs(Math.sin(t*7.1)*Math.cos(t*4.3)));
+  const goal=s==='hearing'||s==='speaking'?.15+talk*.85:s==='working'?.2+.1*Math.sin(t*2.4):s==='listening'?.08+.05*Math.sin(t*1.8):0;
+  level+=(goal-level)*.25;
+  body.style.setProperty('--lv',level.toFixed(3));
+  body.style.setProperty('--turn',s==='muted'?'0deg':(t*70%360).toFixed(1)+'deg');
+  for(const g of groups)g.forEach((b,i)=>{
+    const shape=Math.sin((i+.5)/g.length*Math.PI)*.6+.4;
+    b.style.transform=`scaleY(${Math.max(.08,level*shape*(.55+.45*Math.sin(t*9+i*1.7))).toFixed(3)})`});
+  if(!still)requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+if(still)document.querySelectorAll('.seg').forEach(g=>g.addEventListener('click',()=>{level=.5;requestAnimationFrame(frame)}));
+</script>
+</body>
+</html>

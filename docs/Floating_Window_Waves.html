@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CliVoice floating window: better waves</title>
+<style>
+:root{--page:#d9dcd6;--ink:#1b1e1a;--soft:#555b53;--line:#b9beb5;font-family:"Segoe UI",system-ui,-apple-system,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);line-height:1.45}
+button{font:inherit;color:inherit;cursor:pointer}
+:focus-visible{outline:3px solid #1b1e1a;outline-offset:2px}
+.w :focus-visible{outline-color:#fff}
+header{padding:36px 32px 18px;max-width:1500px;margin:auto}
+h1{font-size:30px;line-height:1.15;margin:0 0 8px;font-weight:650;letter-spacing:-.01em;text-wrap:balance}
+header p{margin:0;max-width:68ch;color:var(--soft)}
+.bar{position:sticky;top:0;z-index:20;background:var(--page);border-block:1px solid var(--line)}
+.bar>div{max-width:1500px;margin:auto;padding:12px 32px;display:flex;flex-wrap:wrap;gap:12px 26px;align-items:center}
+.set{display:flex;align-items:center;gap:8px;font-size:14px}.set>span{color:var(--soft)}
+.seg{display:flex;flex-wrap:wrap;border:1px solid var(--ink);border-radius:8px;overflow:hidden}
+.seg button{border:0;background:none;padding:7px 11px;white-space:nowrap}
+.seg button[aria-pressed=true]{background:var(--ink);color:#fff}
+.seg button:focus-visible{outline-offset:-4px}
+.try{border:1px solid var(--ink);border-radius:8px;background:none;padding:7px 12px;font-size:14px}
+.try[aria-pressed=true]{background:#b3261e;border-color:#b3261e;color:#fff}
+#note{font-size:13px;color:#8c1d18;flex-basis:100%}#note:empty{display:none}
+input[type=range]{width:110px;accent-color:var(--ink)}
+main{max-width:1500px;margin:auto;padding:28px 32px 40px;display:grid;gap:34px 26px;grid-template-columns:repeat(auto-fill,minmax(min(400px,100%),1fr))}
+article h2{margin:12px 0 2px;font-size:19px;font-weight:650;display:flex;gap:10px;align-items:baseline}
+article h2 b{font-size:26px;font-weight:700;min-width:22px}
+article p{margin:0;color:var(--soft);font-size:14.5px;max-width:52ch}
+.term{position:relative;height:270px;border-radius:10px;overflow:hidden;background:#0c0e12;color:#aeb6c2;font:12.5px/1.6 Consolas,"Cascadia Mono",Menlo,monospace}
+.term pre{margin:0;padding:14px 16px;font:inherit;white-space:pre}
+.term i{font-style:normal;color:#7fd1a0}.term u{text-decoration:none;color:#8ab4ff}
+.spot{position:absolute;right:20px;bottom:20px;transform:scale(var(--scale,1));transform-origin:100% 100%}
+
+.w{position:relative;width:328px;height:174px;border-radius:28px;overflow:hidden;color:#fff;font-family:"Segoe UI",system-ui,sans-serif;user-select:none;background:#111216}
+body[data-edge=on] .w:not(.now){box-shadow:0 0 0 1.5px #8fa6d8a8,0 12px 32px #000b}
+.w canvas{position:absolute;inset:0;width:100%;height:100%}
+.w .round{position:absolute;top:9px;width:34px;height:34px;border:0;border-radius:50%;background:#ffffff1f;color:#fff;padding:0;display:grid;place-items:center}
+.w .round:hover{background:#ffffff3a}
+.w .round svg{width:18px;height:18px;fill:none;stroke:#fff;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.w .mic{left:10px}.w .voice{left:50px}
+.w .slash{display:none}
+body[data-state=muted] .w .mic{background:#cd3549}body[data-state=muted] .w .slash{display:block}
+.w .log{position:absolute;top:15px;right:46px;background:#0007;border-radius:11px;padding:2px 10px;font-size:12px;display:flex;gap:6px;align-items:center}
+.now .log{right:auto;left:50%;transform:translateX(-50%);top:12px}
+.w .log::before{content:"";width:7px;height:7px;border-radius:50%;background:#ffb040}
+.w .x{position:absolute;right:8px;top:12px;width:28px;height:28px;border:0;background:none;color:#ddd;font-size:18px;line-height:1;padding:0}
+.w .status{position:absolute;left:0;right:0;top:62px;text-align:center;font-size:25px;line-height:1.2;text-shadow:0 1px 8px #0009}
+.w .grip{position:absolute;right:9px;bottom:9px;width:13px;height:13px;stroke:#fff;stroke-width:1.6;opacity:.55}
+.now .name{position:absolute;left:0;right:0;top:44px;text-align:center;font-size:28px;line-height:1.3}
+.now .status{top:86px;font-size:15px}
+.now .big{position:absolute;left:96px;top:122px;width:136px;height:34px;border:1px solid #fff7;border-radius:17px;background:#0007;font-size:14px}
+/* Choosing a voice: only now is it large */
+.pick{position:absolute;inset:0;display:none}
+.picking .pick{display:block}.picking .round,.picking .status,.picking .log,.picking .x{display:none}
+.pick .name{position:absolute;left:0;right:0;top:50px;text-align:center;font-size:29px;line-height:1.3}
+.pick .act{position:absolute;top:10px;border:0;border-radius:14px;background:#ffffff26;padding:4px 14px;font-size:13px}
+.pick .act:hover{background:#ffffff42}
+.pick .back{left:14px}.pick .use{right:14px}
+.pick .arrow{position:absolute;top:118px;width:42px;height:42px;border:0;border-radius:50%;background:none;font-size:26px;line-height:1}
+.pick .arrow:hover{background:#ffffff26}.pick .prev{left:12px}.pick .next{right:12px}
+.dots{position:absolute;top:135px;left:0;right:0;display:flex;gap:7px;justify-content:center;align-items:center}
+.dots span{width:6px;height:6px;border-radius:3px;background:#ffffffb0}.dots .on{width:22px;background:#fff}
+footer{max-width:1500px;margin:auto;padding:0 32px 48px;color:var(--soft);font-size:14px}footer p{max-width:75ch;margin:0 0 8px}
+</style>
+</head>
+<body data-state="listening" data-edge="on">
+<header>
+  <h1>The current window, with better waves</h1>
+  <p>Number 0 is the window you have. In the others the status is the large text, and the voice is a small button next to the mic. Click it to see the choice open large. Say the number you like.</p>
+</header>
+<div class="bar"><div>
+  <div class="set"><span id="l1">Show</span><div class="seg" role="group" aria-labelledby="l1" data-for="show">
+    <button data-v="auto">Whole conversation</button><button data-v="listening">Listening</button><button data-v="hearing">Hearing you</button><button data-v="working">Working</button><button data-v="speaking">Speaking</button><button data-v="muted">Muted</button></div></div>
+  <button class="try" id="try" aria-pressed="false">Try with my microphone</button>
+  <div class="set"><span id="l2">Bright edge</span><div class="seg" role="group" aria-labelledby="l2" data-for="edge"><button data-v="on">On</button><button data-v="off">Off</button></div></div>
+  <label class="set"><span>Size</span><input id="size" type="range" min="50" max="100" value="100"></label>
+  <div id="note" role="status"></div>
+</div></div>
+<main id="grid"></main>
+<footer>
+  <p><b>What is better than now:</b> the current window follows one loudness number, and it only gets faster or slower. The new ones follow deep, middle and high sounds separately, rise at once when a word starts and sink softly after it, and also move for quiet speech.</p>
+  <p>The voices are simulated until you press “Try with my microphone”. Then your browser asks for permission. The sound is only measured in this page, and is not recorded or sent.</p>
+</footer>
+
+<script>
+const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelectorAll(s)];
+const mic='<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/><path class="slash" d="M4 4l16 16"/></svg>';
+const voiceIcon='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.6"/><path d="M2.8 20a6.2 6.2 0 0 1 12.4 0M17 6.5a5 5 0 0 1 0 6M20 4a9 9 0 0 1 0 11"/></svg>';
+const grip='<svg class="grip" viewBox="0 0 13 13" aria-hidden="true"><path d="M1 12L12 1M7 12L12 7"/></svg>';
+const top_=`<button class="round mic" aria-label="Mute or unmute" title="Mute microphone">${mic}</button>`;
+const fresh=`<canvas></canvas>${top_}<button class="round voice" aria-label="Choose voice" title="Choose voice">${voiceIcon}</button><span class="log">Log on</span><button class="x" aria-label="Hide" title="Hide">×</button><div class="status"></div>
+ <div class="pick"><button class="act back">Back</button><button class="act use">Use voice</button><div class="name"></div><button class="arrow prev" aria-label="Previous voice">‹</button><div class="dots" aria-hidden="true">${'<span></span>'.repeat(10)}</div><button class="arrow next" aria-label="Next voice">›</button></div>${grip}`;
+const now=`<canvas></canvas>${top_}<span class="log">Log on</span><button class="x" aria-label="Hide" title="Hide">×</button><div class="name">Voice 7</div><div class="status"></div><button class="big">Choose voice</button>${grip}`;
+const list=[
+ ['Current','The same movement as in the program now, for comparison.'],
+ ['Living glow','The same look, but the deep, middle and high parts of the voice each lift their own part of the light.'],
+ ['Two voices','Your voice rises in green from the left, the agent’s in violet from the right. You see who is speaking, also when you interrupt.'],
+ ['Soft waves','Layers of water at the bottom. Low sounds move the large wave, high sounds the small ripples on it.'],
+ ['Light ribbon','Thin bright lines that swing with the voice, over a quiet glow. The most exact to look at.'],
+ ['Glowing bars','A soft equaliser from the middle outwards. Every syllable can be seen.'],
+];
+const code=`<u>&gt;</u> Add a dark mode switch to the settings page
+
+  I'll add the switch and save the choice.
+
+  <i>Update</i>(src/settings.ts)
+    12   const theme = load("theme") ?? "light";
+    13 <i>+ document.body.dataset.theme = theme;</i>
+    14 <i>+ toggle.checked = theme === "dark";</i>
+    15   toggle.addEventListener("change", save);
+
+  <i>Run</i>(npm test)
+    20 passed`;
+$('#grid').innerHTML=list.map(([n,t],i)=>`<article><div class="term"><pre aria-hidden="true">${code}</pre><div class="spot"><div class="w ${i?'':'now'}">${i?fresh:now}</div></div></div><h2><b>${i}</b>${n}</h2><p>${t}</p></article>`).join('');
+
+/* Controls */
+const words={listening:'Listening',hearing:'Hearing you',working:'Agent working',speaking:'Agent speaking',muted:'Microphone muted'};
+const body=document.body;let show='auto',before='auto',state='';
+function setState(s){if(s===state)return;state=s;body.dataset.state=s;$$('.status').forEach(e=>e.textContent=words[s])}
+function press(name,v){$$(`[data-for=${name}] button`).forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===v))}
+function setShow(v){if(v==='muted'&&show!=='muted')before=show;show=v;press('show',v);if(v!=='auto')setState(v)}
+$$('.seg').forEach(g=>g.addEventListener('click',e=>{const v=e.target.dataset.v;if(!v)return;
+  if(g.dataset.for==='edge'){body.dataset.edge=v;press('edge',v)}else{stopMic();setShow(v)}}));
+$$('.mic').forEach(b=>b.addEventListener('click',()=>setShow(show==='muted'?before:'muted')));
+$('#size').addEventListener('input',e=>body.style.setProperty('--scale',e.target.value/100));
+let saved=7;
+$$('.w:not(.now)').forEach(w=>{let id=saved;const draw=()=>{$('.pick .name',w).textContent='Voice '+id;$$('.dots span',w).forEach((d,i)=>d.classList.toggle('on',i===id))};
+  const close=()=>{w.classList.remove('picking');$('.voice',w).focus()};
+  $('.voice',w).onclick=()=>{id=saved;draw();w.classList.add('picking');$('.use',w).focus()};
+  $('.prev',w).onclick=()=>{id=(id+9)%10;draw()};$('.next',w).onclick=()=>{id=(id+1)%10;draw()};
+  $('.back',w).onclick=close;$('.use',w).onclick=()=>{saved=id;$('.now .name').textContent='Voice '+id;close()};
+  w.addEventListener('keydown',e=>{if(e.key==='Escape'&&w.classList.contains('picking'))close()})});
+press('edge','on');setShow('auto');setState('listening');
+
+/* The real microphone, only after the button */
+let audio=null,asking=false;
+async function startMic(){
+  if(asking)return;asking=true;$('#note').textContent='';
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    const ctx=new AudioContext(),an=ctx.createAnalyser();an.fftSize=1024;an.smoothingTimeConstant=.2;
+    ctx.createMediaStreamSource(stream).connect(an);
+    audio={stream,ctx,an,data:new Float32Array(an.frequencyBinCount),last:0};
+    setShow('listening');press('show','');$('#try').textContent='Stop the microphone';$('#try').setAttribute('aria-pressed','true');
+  }catch(e){$('#note').textContent='The microphone could not be opened. Allow it in the browser’s address bar, then try again.'}
+  asking=false;
+}
+function stopMic(){if(!audio)return;audio.stream.getTracks().forEach(t=>t.stop());audio.ctx.close();audio=null;$('#try').textContent='Try with my microphone';$('#try').setAttribute('aria-pressed','false')}
+$('#try').addEventListener('click',()=>{if(audio){stopMic();setShow('auto')}else startMic()});
+
+/* Sound, as 12 bands from deep to high, for each side of the conversation */
+const N=12,zero=()=>new Float32Array(N),you=zero(),agent=zero(),goalYou=zero(),goalAgent=zero();
+let flat=0;
+function speech(out,t,seed){ // Syllables with vowels and hisses, in phrases.
+  const p=t*4.6+seed,syl=Math.floor(p),f=p-syl,r=k=>{const v=Math.sin(syl*127.1+k*311.7+seed*17)*43758.5;return v-Math.floor(v)};
+  const phrase=(t*.42+seed)%1<.84?1:0,hit=r(1)<.12?0:1,env=phrase*hit*Math.min(1,f*7)*Math.pow(1-f,.8)*(.6+.4*r(2));
+  const vowel=2+r(3)*4,hiss=r(4)>.62&&f<.3?1:0;
+  for(let i=0;i<N;i++)out[i]=Math.min(1,env*(1.15*Math.exp(-(((i-vowel)/2.4)**2))+.55*Math.exp(-((i/1.8)**2)))+hiss*phrase*.6*Math.exp(-(((i-9.5)/1.8)**2)));
+}
+function listen(out){
+  audio.an.getFloatFrequencyData(audio.data);const hz=audio.ctx.sampleRate/audio.an.fftSize;let top=0;
+  for(let i=0;i<N;i++){const lo=90*Math.pow(62,i/N),hi=90*Math.pow(62,(i+1)/N);let peak=-120;
+    for(let k=Math.floor(lo/hz);k<=Math.ceil(hi/hz);k++)peak=Math.max(peak,audio.data[k]);
+    out[i]=Math.min(1,Math.max(0,(peak+72-i*-1.2)/44));top=Math.max(top,out[i])}
+  return top;
+}
+const mean=(a,i,j)=>{let s=0;for(let k=i;k<j;k++)s+=a[k];return s/(j-i)};
+
+/* Pictures. The glow is computed on a coarse grid and smoothed, as in the program. */
+const GW=82,GH=44;
+const views=$$('.w').map((w,i)=>{const c=$('canvas',w),d=Math.min(2,devicePixelRatio||1);c.width=328*d;c.height=174*d;const x=c.getContext('2d');x.scale(d,d);
+  const s=document.createElement('canvas');s.width=GW;s.height=GH;const g=s.getContext('2d');return{x,s,g,im:g.createImageData(GW,GH),i}});
+const bump=(x,c,w)=>Math.exp(-(((x-c)/w)**2));
+const tints={listening:[102,157,255],hearing:[94,231,205],working:[171,151,255],speaking:[112,204,255],muted:[255,120,130]};
+const tint=[102,157,255];
+function paint(v,column){ // column(x) gives a function of y that returns r,g,b
+  const d=v.im.data;
+  for(let i=0;i<GW;i++){const f=column(i/(GW-1));for(let j=0;j<GH;j++){const c=f(j/(GH-1)),k=(j*GW+i)*4;d[k]=c[0];d[k+1]=c[1];d[k+2]=c[2];d[k+3]=255}}
+  v.g.putImageData(v.im,0,0);v.x.globalCompositeOperation='source-over';v.x.imageSmoothingEnabled=true;v.x.imageSmoothingQuality='high';v.x.drawImage(v.s,0,0,328,174);
+}
+let phase=0,clock=0;
+const lights=(px,list)=>y=>{let r=17,g=18,b=22;const h=y*y;r+=14*h;g+=26*h;b+=52*h;
+  for(const[H,c,a]of list){const e=Math.exp(-(((1-y)/H)**2))*a;r+=c[0]*e;g+=c[1]*e;b+=c[2]*e}return[r,g,b]};
+const draw=[
+ v=>{const t=phase,I=flat;paint(v,x=>{const a=.5+.5*Math.sin(x*9+t),b=.5+.5*Math.cos(x*14-t*1.4),sp=.125+.046*a+.036*b+I*(.17+.22*a+.08*b),cy=Math.exp(-(((x-.48-.14*Math.sin(t))*5)**2)),vi=x**3;
+   return y=>{const gl=Math.exp(-(((1-y)/sp)**2)),hz=y*y*(.72+.28*b),q=(B,A,L,T)=>B+A*hz+gl*(.68+.65*I)*(L*(.76+.24*b)+T*.09);
+     return[q(17,17+24*vi,41+101*vi,tint[0]),q(18,38,80+57*cy-24*vi,tint[1]),q(22,65,148+16*a,tint[2])]}})},
+ (v,s)=>{const t=clock;paint(v,x=>{
+   const H1=.13+.02*Math.sin(t*.9+x*5)+s.lo*.62*bump(x,.5+.1*Math.sin(t*.7),.3),H2=.12+.02*Math.sin(t*.7-x*6)+s.mid*.6*(bump(x,.2+.05*Math.sin(t),.2)+bump(x,.82-.05*Math.cos(t*.8),.2)),H3=.07+s.hi*.36*(.5+.5*Math.sin(x*26+t*5));
+   return lights(x,[[H1,[40+tint[0]*.12,110+tint[1]*.14,215],.62+.3*s.lo],[H2,[60+110*x,75-10*x,205],.52+.35*s.mid],[H3,[120,200,235],.14+.5*s.hi]])})},
+ (v,s)=>{const t=clock;paint(v,x=>{
+   const Y=.11+.02*Math.sin(t+x*6)+(s.yl*.68+s.ym*.3*(.5+.5*Math.sin(x*17-t*4)))*bump(x,.12+.16*s.yl,.36),A=.11+.02*Math.sin(t*.8-x*6)+(s.al*.68+s.am*.3*(.5+.5*Math.sin(x*17+t*4)))*bump(x,.88-.16*s.al,.36);
+   return lights(x,[[Y,[20,190,150],(.75-.55*x)*(.75+.5*s.yl)],[A,[150,95,245],(.2+.6*x)*(.75+.5*s.al)]])})},
+ (v,s)=>{const t=clock,c=v.x;paint(v,()=>lights(0,[[.2+.25*s.all,[26,60,130],.55]]));
+   const L=[[s.lo,50,1.5,.7,[38,86,205],.62],[s.mid,40,2.6,-1.1,[56,140,240],.5],[s.mid*.6+s.hi*.6,28,4.3,1.7,[135,115,245],.46],[s.hi,13,8.5,-2.6,[130,225,250],.4]];
+   L.forEach(([e,amp,k,sp,col,al],n)=>{const base=150+n*5-e*22;c.beginPath();c.moveTo(0,174);
+     for(let x=0;x<=328;x+=4){const u=x/328,y=base-(3+amp*e)*(Math.sin(u*k*6.28+t*sp*1.6)+.45*Math.sin(u*k*10.7-t*sp*2.3+n));c.lineTo(x,y)}
+     c.lineTo(328,174);c.closePath();const g=c.createLinearGradient(0,base-amp*e-8,0,174);g.addColorStop(0,`rgba(${col},${al})`);g.addColorStop(1,`rgba(${col},.18)`);c.fillStyle=g;c.fill()})},
+ (v,s)=>{const t=clock,c=v.x;paint(v,x=>lights(x,[[.16+.3*s.all*bump(x,.5,.4),[45+60*x,95-20*x,205],.55]]));c.globalCompositeOperation='lighter';
+   const L=[[s.lo,46,2.1,2.2,[70,130,255]],[s.mid,38,3.4,-3.1,[80,215,235]],[s.hi,28,6.2,4.6,[185,140,255]],[s.all,20,1.4,-1.5,[235,240,255]]];
+   for(const[e,amp,k,sp,col]of L){const p=new Path2D;for(let x=0;x<=328;x+=3){const u=x/328,win=Math.sin(u*Math.PI)**1.6,y=127+(1.5+amp*e)*win*Math.sin(u*k*6.28+t*sp);x?p.lineTo(x,y):p.moveTo(x,y)}
+     for(const[wd,al]of[[9,.09],[4.5,.2],[1.6,.9]]){c.lineWidth=wd;c.strokeStyle=`rgba(${col},${al})`;c.stroke(p)}}c.globalCompositeOperation='source-over'},
+ (v,s)=>{const c=v.x;paint(v,x=>lights(x,[[.15+.36*s.all*bump(x,.5,.35),[36+80*x,80-20*x,190],.5]]));
+   for(let i=-N+1;i<N;i++){const e=s.bands[Math.abs(i)],h=5+e*66,x=164+i*12.2-3.5,q=(i+N)/(2*N),g=c.createLinearGradient(0,166-h,0,166);
+     g.addColorStop(0,`rgba(${120+90*q},${225-60*q},255,.95)`);g.addColorStop(1,`rgba(${60+70*q},${120-30*q},240,.35)`);c.fillStyle=g;c.beginPath();c.roundRect(x,166-h,7,h,3.5);c.fill()}},
+];
+
+/* One conversation, again and again */
+const story=[['listening',1.6],['hearing',4],['working',2.6],['speaking',5.2]],length=story.reduce((a,b)=>a+b[1],0);
+const still=matchMedia('(prefers-reduced-motion: reduce)').matches;
+let last=0;
+function frame(ms){
+  const dt=Math.min(.05,(ms-last)/1000||.016),T=ms/1000;last=ms;clock+=dt;
+  if(show==='auto'){let r=T%length;for(const[s,d]of story){if(r<d){setState(s);break}r-=d}}
+  goalYou.fill(0);goalAgent.fill(0);
+  if(audio&&show!=='muted'){const top=listen(goalYou);if(top>.42)audio.last=T;setState(T-audio.last<.7?'hearing':'listening')}
+  else if(state==='hearing')speech(goalYou,T,3.3);
+  if(state==='speaking')speech(goalAgent,T,8.1);
+  if(state==='working')for(let i=0;i<N;i++)goalAgent[i]=.13+.09*Math.sin(T*2.2-i*.55);
+  let loud=0;
+  for(let i=0;i<N;i++){loud=Math.max(loud,goalYou[i],goalAgent[i]);
+    for(const[a,g]of[[you,goalYou],[agent,goalAgent]])a[i]+=(g[i]-a[i])*(1-Math.exp(-dt/(g[i]>a[i]?.022:.2)))} // up at once, down softly
+  const target=state==='working'?0:loud*.75;flat+=(target-flat)*(1-Math.exp(-dt/(target>flat?.035:.15)));
+  const rate={listening:2.4,hearing:7.8,working:3.6,speaking:6.2,muted:.6}[state];phase+=dt*(2+rate)*flat;
+  for(let k=0;k<3;k++)tint[k]+=(tints[state][k]-tint[k])*Math.min(1,dt*6);
+  const bands=you.map((v,i)=>Math.max(v,agent[i])),s={bands,lo:mean(bands,0,4),mid:mean(bands,3,8),hi:mean(bands,8,12),all:mean(bands,0,9),yl:mean(you,0,6),ym:mean(you,4,11),al:mean(agent,0,6),am:mean(agent,4,11)};
+  for(const v of views)draw[v.i](v,s);
+  if(!still||audio)requestAnimationFrame(frame);
+}
+if(still){setShow('speaking');$$('.seg').forEach(g=>g.addEventListener('click',()=>requestAnimationFrame(frame)));$('#try').addEventListener('click',()=>setTimeout(()=>requestAnimationFrame(frame),1500))}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

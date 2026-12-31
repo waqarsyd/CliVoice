@@ -1,7 +1,8 @@
 //! Setting everything up with one command, for people who are not programmers:
 //! `clivoice install`, or opening the program with a double-click.
 //!
-//! Use each agent's MCP and command configuration. Keep existing registrations.
+//! Use each agent's MCP and command configuration. Keep existing registrations,
+//! except for the path of a program that is no longer there.
 
 use std::{
     env, fs,
@@ -21,7 +22,11 @@ const CODEX_TIMEOUT: &str = "tool_timeout_sec = 130";
 
 /// Install into `folder`, or where it already is, or in the user's data folder.
 pub fn install(folder: Option<&str>) -> Result<()> {
-    let languages = ask_languages()?;
+    let known = known_languages();
+    let languages = match &known {
+        Some(languages) => languages.clone(),
+        None => ask_languages()?,
+    };
     let program = copy_program(folder)?;
     println!("CliVoice is in {}\n", program.parent().unwrap().display());
 
@@ -32,91 +37,142 @@ pub fn install(folder: Option<&str>) -> Result<()> {
     );
 
     let mut agents = 0;
+    let voices = talk::voices_skill(&program)?;
     if let Some(claude) = find_program("claude") {
         agents += 1;
-        report("Claude Code", "/talk or /log", (|| {
-            let status = connect(&claude, "-e", &program, &languages)?;
-            let folder = settings_folder("CLAUDE_CONFIG_DIR", ".claude")?;
-            add_skill(&folder, "skills/talk/SKILL.md", CLAUDE_SKILL)?;
-            add_skill(&folder, "skills/log/SKILL.md", log::SKILL)?;
-            Ok(status)
-        })());
+        report(
+            "Claude Code",
+            "/talk, /voices or /log",
+            (|| {
+                let status = connect_claude(&claude, &program, &languages)?;
+                let folder = settings_folder("CLAUDE_CONFIG_DIR", ".claude")?;
+                add_skill(&folder, "skills/talk/SKILL.md", CLAUDE_SKILL)?;
+                add_skill(&folder, "skills/voices/SKILL.md", &voices)?;
+                add_skill(&folder, "skills/log/SKILL.md", log::SKILL)?;
+                Ok(status)
+            })(),
+        );
     }
     if let Some(codex) = find_program("codex") {
         agents += 1;
-        report("Codex", "$talk or $log", (|| {
-            let status = connect_codex(&codex, &program, &languages)?;
-            let folder = home_dir()?.join(".agents/skills/talk");
-            add_skill(&folder, "SKILL.md", talk::SKILL)?;
-            add_command(
-                &folder.join("agents/openai.yaml"),
-                talk::CODEX_POLICY,
-                "# Managed by CliVoice",
-            )?;
-            let folder = folder.with_file_name("log");
-            add_skill(&folder, "SKILL.md", log::SKILL)?;
-            add_command(
-                &folder.join("agents/openai.yaml"),
-                log::CODEX_POLICY,
-                "# Managed by CliVoice",
-            )?;
-            Ok(status)
-        })());
+        report(
+            "Codex",
+            "$talk, $voices or $log",
+            (|| {
+                let status = connect_codex(&codex, &program, &languages)?;
+                let folder = home_dir()?.join(".agents/skills/talk");
+                add_skill(&folder, "SKILL.md", talk::SKILL)?;
+                add_command(
+                    &folder.join("agents/openai.yaml"),
+                    talk::CODEX_POLICY,
+                    "# Managed by CliVoice",
+                )?;
+                let folder = folder.with_file_name("log");
+                let picker = folder.with_file_name("voices");
+                add_skill(&picker, "SKILL.md", &voices)?;
+                add_command(
+                    &picker.join("agents/openai.yaml"),
+                    log::CODEX_POLICY,
+                    "# Managed by CliVoice",
+                )?;
+                add_skill(&folder, "SKILL.md", log::SKILL)?;
+                add_command(
+                    &folder.join("agents/openai.yaml"),
+                    log::CODEX_POLICY,
+                    "# Managed by CliVoice",
+                )?;
+                Ok(status)
+            })(),
+        );
     }
     if find_program("gemini").is_some() {
         agents += 1;
-        report("Gemini CLI", "/talk or /log", (|| {
-            let folder = settings_folder("GEMINI_CLI_HOME", "")?.join(".gemini");
-            register_json(
-                &folder.join("settings.json"),
-                &["mcpServers"],
-                stdio_entry(&program, &languages),
-            )
-        })());
+        report(
+            "Gemini CLI",
+            "/talk, /voices or /log",
+            (|| {
+                let folder = settings_folder("GEMINI_CLI_HOME", "")?.join(".gemini");
+                register_json(
+                    &folder.join("settings.json"),
+                    &["mcpServers"],
+                    stdio_entry(&program, &languages),
+                )
+            })(),
+        );
     }
     if find_program("qwen").is_some() {
         agents += 1;
-        report("Qwen Code", "/talk or /log", (|| {
-            let folder = settings_folder("QWEN_HOME", ".qwen")?;
-            register_json(
-                &folder.join("settings.json"),
-                &["mcpServers"],
-                stdio_entry(&program, &languages),
-            )
-        })());
+        report(
+            "Qwen Code",
+            "/talk, /voices or /log",
+            (|| {
+                let folder = settings_folder("QWEN_HOME", ".qwen")?;
+                register_json(
+                    &folder.join("settings.json"),
+                    &["mcpServers"],
+                    stdio_entry(&program, &languages),
+                )
+            })(),
+        );
     }
-    if find_program("agy").is_some() {
+    if has_antigravity() {
         agents += 1;
-        report("Antigravity CLI", "/talk or /log", (|| {
-            let folder = home_dir()?.join(".gemini/config");
-            let mut entry = stdio_entry(&program, &languages);
-            entry["timeoutSeconds"] = json!(130);
-            let status = register_json(&folder.join("mcp_config.json"), &["mcpServers"], entry)?;
-            add_skill(&folder, "skills/talk/SKILL.md", talk::SKILL)?;
-            add_skill(&folder, "skills/log/SKILL.md", log::SKILL)?;
-            Ok(status)
-        })());
+        report(
+            "Antigravity",
+            "/talk, /voices or /log",
+            (|| {
+                let folder = home_dir()?.join(".gemini/config");
+                // It waits three minutes for a tool, which is long enough.
+                let status = register_json(
+                    &folder.join("mcp_config.json"),
+                    &["mcpServers"],
+                    stdio_entry(&program, &languages),
+                )?;
+                add_skill(&folder, "skills/talk/SKILL.md", talk::SKILL)?;
+                add_skill(&folder, "skills/voices/SKILL.md", &voices)?;
+                add_skill(&folder, "skills/log/SKILL.md", log::SKILL)?;
+                Ok(status)
+            })(),
+        );
     }
     if find_program("copilot").is_some() {
         agents += 1;
-        report("GitHub Copilot CLI", "/talk or /log", (|| {
-            let folder = settings_folder("COPILOT_HOME", ".copilot")?;
-            let status = register_copilot(&folder, &program, &languages)?;
-            add_skill(&folder, "skills/talk/SKILL.md", talk::SKILL)?;
-            add_skill(&folder, "skills/log/SKILL.md", log::SKILL)?;
-            Ok(status)
-        })());
+        report(
+            "GitHub Copilot CLI",
+            "/talk, /voices or /log",
+            (|| {
+                let folder = settings_folder("COPILOT_HOME", ".copilot")?;
+                let status = register_copilot(&folder, &program, &languages)?;
+                add_skill(&folder, "skills/talk/SKILL.md", talk::SKILL)?;
+                add_skill(&folder, "skills/voices/SKILL.md", &voices)?;
+                add_skill(&folder, "skills/log/SKILL.md", log::SKILL)?;
+                Ok(status)
+            })(),
+        );
     }
     if let Some(opencode) = find_program("opencode").or_else(|| find_program("opencode-cli")) {
         agents += 1;
         report(
             "OpenCode",
-            "/talk or /log",
-            connect_opencode(&opencode, &program, &languages),
+            "/talk, /voices or /log",
+            connect_opencode(&opencode, &program, &languages, &voices),
         );
     }
     if agents == 0 {
-        println!("No supported CLI was found on PATH. Install one and run this again, or register CliVoice as an MCP server in your agent.");
+        println!(
+            "No supported CLI was found on PATH. Install one and run this again, or register CliVoice as an MCP server in your agent."
+        );
+    }
+    let status = Command::new(&program).arg("status").output()?;
+    let status = String::from_utf8_lossy(&status.stdout);
+    println!();
+    match status
+        .lines()
+        .filter(|line| line.contains("NOT READY"))
+        .collect::<Vec<_>>()[..]
+    {
+        [] => println!("Your microphone and speaker are ready."),
+        ref problems => println!("Before you talk:\n{}", problems.join("\n")),
     }
     println!(
         "If other people talk near you, you can teach CliVoice your voice with \"{}\" learn.",
@@ -132,6 +188,41 @@ fn report(what: &str, command: &str, result: Result<&str>) {
     }
 }
 
+/// The entry for CliVoice in Claude Code's own settings.
+fn claude_entry() -> Option<Value> {
+    let path = settings_folder("CLAUDE_CONFIG_DIR", "")
+        .ok()?
+        .join(".claude.json");
+    let settings: Value = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
+    settings.pointer("/mcpServers/clivoice").cloned()
+}
+
+fn codex_settings() -> Option<String> {
+    let path = settings_folder("CODEX_HOME", ".codex")
+        .ok()?
+        .join("config.toml");
+    fs::read_to_string(path).ok()
+}
+
+/// The languages given the last time, so as not to ask again.
+fn known_languages() -> Option<String> {
+    let entry = claude_entry()?;
+    let languages = entry.pointer("/env/CLIVOICE_LANGUAGES")?.as_str()?;
+    Some(languages.to_owned())
+}
+
+/// The programs that Claude Code and Codex start now.
+fn registered_programs() -> Vec<PathBuf> {
+    let claude = claude_entry().and_then(|entry| Some(entry["command"].as_str()?.into()));
+    let codex = codex_settings().and_then(|config| Some(codex_command(&config)?.1.into()));
+    claude.into_iter().chain(codex).collect()
+}
+
+/// Whether an agent was told to start a program that has been moved or deleted.
+fn is_gone(program: &Path) -> bool {
+    program.is_absolute() && !program.exists()
+}
+
 /// Languages keep out background noise, so ask, but any will do.
 fn ask_languages() -> Result<String> {
     if !stdin().is_terminal() {
@@ -139,12 +230,15 @@ fn ask_languages() -> Result<String> {
     }
     loop {
         println!(
-            "Which languages do you speak? Type their codes, such as en or en,hi and press Enter.
-Leave it empty for any language."
+            "Which languages do you speak? For example: English, Hindi
+Type them and press Enter, or only press Enter for any language."
         );
         let mut answer = String::new();
-        ensure!(stdin().read_line(&mut answer)? != 0, "Setup input was closed");
-        let answer = answer.trim().replace(' ', "");
+        ensure!(
+            stdin().read_line(&mut answer)? != 0,
+            "Setup input was closed"
+        );
+        let answer = language_codes(&answer);
         match transcribe::check_languages(&answer) {
             Ok(()) => return Ok(answer),
             Err(error) => println!("{error}\n"),
@@ -152,12 +246,61 @@ Leave it empty for any language."
     }
 }
 
+/// Turn "English and Hindi" into "en,hi". Codes stay as they are.
+fn language_codes(answer: &str) -> String {
+    const NAMES: [(&str, &str); 24] = [
+        ("english", "en"),
+        ("hindi", "hi"),
+        ("hinglish", "en,hi"),
+        ("spanish", "es"),
+        ("french", "fr"),
+        ("german", "de"),
+        ("italian", "it"),
+        ("portuguese", "pt"),
+        ("russian", "ru"),
+        ("arabic", "ar"),
+        ("chinese", "zh"),
+        ("japanese", "ja"),
+        ("korean", "ko"),
+        ("indonesian", "id"),
+        ("turkish", "tr"),
+        ("vietnamese", "vi"),
+        ("thai", "th"),
+        ("dutch", "nl"),
+        ("polish", "pl"),
+        ("swedish", "sv"),
+        ("danish", "da"),
+        ("finnish", "fi"),
+        ("czech", "cs"),
+        ("greek", "el"),
+    ];
+    let mut codes: Vec<String> = Vec::new();
+    for word in answer.to_lowercase().split(|c: char| !c.is_alphanumeric()) {
+        if word.is_empty() || word == "and" {
+            continue;
+        }
+        let known = NAMES.iter().find(|(name, _)| *name == word);
+        for code in known.map_or(word, |(_, code)| code).split(',') {
+            if !codes.iter().any(|known| known == code) {
+                codes.push(code.to_owned());
+            }
+        }
+    }
+    codes.join(",")
+}
+
 fn copy_program(folder: Option<&str>) -> Result<PathBuf> {
     let current = env::current_exe()?;
     let folder = match folder {
         Some(folder) => std::path::absolute(folder)?,
-        // It has been installed before, and this is that copy.
-        None if current.with_file_name("models").is_dir() => return Ok(current),
+        // It has been installed before, and this is that copy, perhaps moved.
+        None if current.with_file_name("models").is_dir()
+            || registered_programs()
+                .iter()
+                .any(|program| *program == current || is_gone(program)) =>
+        {
+            return Ok(current);
+        }
         None => models::home()?,
     };
     let models = folder.join("models");
@@ -197,6 +340,54 @@ fn find_program(name: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+/// Its terminal and desktop versions share their settings. Look where it puts
+/// its program too, because a PATH that has just changed is not known here yet,
+/// and for its settings, because the desktop version may come without `agy`.
+fn has_antigravity() -> bool {
+    let program = if cfg!(windows) {
+        directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().join("agy/bin/agy.exe"))
+    } else {
+        home_dir().ok().map(|home| home.join(".local/bin/agy"))
+    };
+    find_program("agy").is_some()
+        || program.is_some_and(|program| program.is_file())
+        || home_dir().is_ok_and(|home| home.join(".gemini/config").is_dir())
+}
+
+fn connect_claude(claude: &Path, program: &Path, languages: &str) -> Result<&'static str> {
+    let entry = claude_entry();
+    let is_moved = entry
+        .as_ref()
+        .and_then(|entry| entry["command"].as_str())
+        .is_some_and(|command| is_gone(Path::new(command)));
+    let Some(entry) = entry.filter(|_| is_moved) else {
+        return connect(claude, "-e", program, languages);
+    };
+    // Keep the user's settings, and only change where the program is.
+    let mut settings = Vec::new();
+    for (name, value) in entry["env"].as_object().into_iter().flatten() {
+        settings.push("-e".to_owned());
+        settings.push(format!("{name}={}", value.as_str().unwrap_or_default()));
+    }
+    run(Command::new(claude).args(["mcp", "remove", "--scope", "user", "clivoice"]))?;
+    run(Command::new(claude)
+        .args(["mcp", "add", "--scope", "user", "clivoice"])
+        .args(settings)
+        .arg("--")
+        .arg(program))?;
+    Ok("connected again")
+}
+
+fn run(command: &mut Command) -> Result<()> {
+    let output = command.stdin(Stdio::null()).output()?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
+}
+
 fn connect(agent: &Path, variable: &str, program: &Path, languages: &str) -> Result<&'static str> {
     let is_connected = Command::new(agent)
         .args(["mcp", "get", "clivoice"])
@@ -218,28 +409,52 @@ fn connect(agent: &Path, variable: &str, program: &Path, languages: &str) -> Res
     if !languages.is_empty() {
         command.args([variable, &format!("CLIVOICE_LANGUAGES={languages}")]);
     }
-    let output = command
-        .arg("--")
-        .arg(program)
-        .stdin(Stdio::null())
-        .output()?;
-    ensure!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
+    run(command.arg("--").arg(program))?;
     Ok("connected")
 }
 
 fn connect_codex(codex: &Path, program: &Path, languages: &str) -> Result<&'static str> {
-    let done = connect(codex, "--env", program, languages)?;
+    let mut done = connect(codex, "--env", program, languages)?;
     let path = settings_folder("CODEX_HOME", ".codex")?.join("config.toml");
-    let config =
+    let mut config =
         fs::read_to_string(&path).with_context(|| format!("Could not read {}", path.display()))?;
+    if let Some((line, command)) = codex_command(&config)
+        && is_gone(Path::new(&command))
+    {
+        let path_text = serde_json::to_string(models::utf8(program)?)?;
+        config.replace_range(line, &format!("command = {path_text}"));
+        write_file(&path, &config)?;
+        done = "connected again";
+    }
     if let Some(longer) = with_timeout(&config) {
         write_file(&path, &longer)?;
     }
     Ok(done)
+}
+
+/// Where Codex's settings name the program, and its path.
+fn codex_command(config: &str) -> Option<(std::ops::Range<usize>, String)> {
+    let mut is_ours = false;
+    let mut start = 0;
+    for line in config.split_inclusive('\n') {
+        let text = line.trim_end();
+        if text.trim_start().starts_with('[') {
+            let header = text.split('#').next()?.trim().replace(['"', '\''], "");
+            is_ours = header == "[mcp_servers.clivoice]";
+        } else if is_ours
+            && let Some((key, value)) = text.split_once('=')
+            && key.trim() == "command"
+        {
+            let value = value.trim();
+            let path = match value.strip_prefix('\'') {
+                Some(plain) => plain.strip_suffix('\'')?.to_owned(),
+                None => serde_json::from_str(value).ok()?,
+            };
+            return Some((start..start + text.len(), path));
+        }
+        start += line.len();
+    }
+    None
 }
 
 /// `None` if there is nothing to change.
@@ -263,7 +478,11 @@ fn with_timeout(config: &str) -> Option<String> {
                 )
             })
         });
-    let newline = if header.ends_with("\r\n") { "\r\n" } else { "\n" };
+    let newline = if header.ends_with("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
     let prefix = if header.ends_with('\n') { "" } else { newline };
     missing.then(|| {
         format!(
@@ -300,7 +519,12 @@ fn stdio_entry(program: &Path, languages: &str) -> Value {
     entry
 }
 
-fn connect_opencode(opencode: &Path, program: &Path, languages: &str) -> Result<&'static str> {
+fn connect_opencode(
+    opencode: &Path,
+    program: &Path,
+    languages: &str,
+    voices: &str,
+) -> Result<&'static str> {
     let folder = settings_folder("XDG_CONFIG_HOME", ".config")?.join("opencode");
     let output = Command::new(opencode)
         .arg("--version")
@@ -341,6 +565,12 @@ fn connect_opencode(opencode: &Path, program: &Path, languages: &str) -> Result<
         talk::skill_instructions(log::SKILL)
     );
     add_skill(&folder, "commands/log.md", &content)?;
+    let content = format!(
+        "---\ndescription: {}\n---\n\nI want to choose the CliVoice voice now.\n\n{}\n",
+        talk::VOICES_DESCRIPTION,
+        talk::skill_instructions(voices)
+    );
+    add_skill(&folder, "commands/voices.md", &content)?;
     ensure!(
         !(json.is_file() && jsonc.is_file()),
         "Both OpenCode configuration files exist. Add CliVoice with OpenCode's MCP settings, then enter /talk"
@@ -354,7 +584,10 @@ fn register_json(path: &Path, keys: &[&str], entry: Value) -> Result<&'static st
     if !insert_server(&mut config, keys, entry)? {
         return Ok("already connected");
     }
-    write_file(path, &format!("{}\n", serde_json::to_string_pretty(&config)?))?;
+    write_file(
+        path,
+        &format!("{}\n", serde_json::to_string_pretty(&config)?),
+    )?;
     Ok("connected")
 }
 
@@ -372,23 +605,31 @@ fn register_copilot(folder: &Path, program: &Path, languages: &str) -> Result<&'
             && existing["tools"] == json!(["listen", "speak", "voice_status", "voice_hook"])
         {
             existing["tools"] = entry["tools"].clone();
-            write_file(&path, &format!("{}\n", serde_json::to_string_pretty(&config)?))?;
+            write_file(
+                &path,
+                &format!("{}\n", serde_json::to_string_pretty(&config)?),
+            )?;
         }
         return Ok("already connected");
     }
     insert_server(&mut config, &["mcpServers"], entry)?;
-    write_file(&path, &format!("{}\n", serde_json::to_string_pretty(&config)?))?;
+    write_file(
+        &path,
+        &format!("{}\n", serde_json::to_string_pretty(&config)?),
+    )?;
     Ok("connected")
 }
 
 fn read_mcp_settings(path: &Path) -> Result<Value> {
     match read_file(path)? {
-        Some(source) => serde_json::from_str(source.trim_start_matches('\u{feff}')).with_context(
-            || format!(
-                "Could not read {} as JSON. Add CliVoice with your agent's MCP settings",
-                path.display()
-            ),
-        ),
+        Some(source) => {
+            serde_json::from_str(source.trim_start_matches('\u{feff}')).with_context(|| {
+                format!(
+                    "Could not read {} as JSON. Add CliVoice with your agent's MCP settings",
+                    path.display()
+                )
+            })
+        }
         None => Ok(json!({})),
     }
 }
@@ -405,8 +646,15 @@ fn insert_server(config: &mut Value, keys: &[&str], entry: Value) -> Result<bool
     let servers = node
         .as_object_mut()
         .context("Expected an object for MCP servers")?;
-    if servers.contains_key("clivoice") {
-        return Ok(false);
+    if let Some(present) = servers.get_mut("clivoice") {
+        let command = present["command"]
+            .as_str()
+            .or_else(|| present["command"][0].as_str());
+        if !command.is_some_and(|command| is_gone(Path::new(command))) {
+            return Ok(false);
+        }
+        present["command"] = entry["command"].clone();
+        return Ok(true);
     }
     servers.insert("clivoice".to_owned(), entry);
     Ok(true)
@@ -470,6 +718,45 @@ mod tests {
         );
         assert_eq!(with_timeout(&longer), None);
         assert_eq!(with_timeout("[a]\n"), None);
+    }
+
+    #[test]
+    fn a_moved_program_is_found_again() {
+        let gone = if cfg!(windows) {
+            "C:\\gone\\clivoice.exe"
+        } else {
+            "/gone/clivoice"
+        };
+        let config = format!(
+            "[mcp_servers.other]\ncommand = 'x'\n[mcp_servers.\"clivoice\"]\nenv = {{}}\ncommand = {}\r\n[z]\n",
+            json!(gone)
+        );
+        let (line, command) = codex_command(&config).unwrap();
+        assert_eq!(command, gone);
+        assert!(config[line].starts_with("command = ") && is_gone(Path::new(&command)));
+        assert_eq!(codex_command("[mcp_servers.other]\ncommand = 'x'\n"), None);
+
+        let mut config = json!({"mcpServers": {"clivoice": {"command": gone, "env": {"A": "1"}}}});
+        assert!(insert_server(&mut config, &["mcpServers"], json!({"command": "new"})).unwrap());
+        assert_eq!(
+            config["mcpServers"]["clivoice"],
+            json!({"command": "new", "env": {"A": "1"}})
+        );
+    }
+
+    #[test]
+    fn languages_can_be_named() {
+        for (answer, codes) in [
+            ("English, Hindi\r\n", "en,hi"),
+            ("english and hindi", "en,hi"),
+            ("Hinglish", "en,hi"),
+            ("en, hi", "en,hi"),
+            ("en,en", "en"),
+            ("\n", ""),
+            ("Klingon", "klingon"),
+        ] {
+            assert_eq!(language_codes(answer), codes);
+        }
     }
 
     #[test]
