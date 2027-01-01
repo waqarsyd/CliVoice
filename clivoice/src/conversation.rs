@@ -880,17 +880,22 @@ impl Conversation {
             }
         };
         let judge = who.clone();
-        let (audio_out, audio_in) = mpsc::channel::<(usize, Vec<f32>)>();
+        let (audio_out, audio_in) = mpsc::channel::<(usize, Vec<f32>, Instant)>();
         let (text_out, text_in) = mpsc::channel();
         let wanted = Arc::new(Mutex::new(Vec::new()));
         let still_wanted = wanted.clone();
         self.spawn(move || {
-            for (number, audio) in audio_in {
+            for (number, audio, queued) in audio_in {
                 // The user may have gone on speaking, so that a longer piece
                 // has replaced this one.
                 if !still_wanted.lock().unwrap().contains(&number) {
                     continue;
                 }
+                log!(
+                    "ASR START",
+                    "piece {number}, queued for {} ms",
+                    queued.elapsed().as_millis()
+                );
                 let mut part = Some(0..audio.len());
                 if let Some(who) = &judge {
                     let found = who.find_user(&audio);
@@ -1020,6 +1025,9 @@ impl Conversation {
             }
             if is_deaf != (Instant::now() < deaf_until) {
                 is_deaf = !is_deaf;
+                if is_deaf {
+                    wanted.lock().unwrap().clear();
+                }
                 let state = if is_deaf { "ignored" } else { "heard again" };
                 log!("MIC", "{state}, because of the loudspeaker");
             }
@@ -1051,6 +1059,7 @@ impl Conversation {
             }
             // Without a voice print, anything that sounds like speech silences
             // the agent. It must not stay silent for a television.
+            let mut check_for_words = false;
             if who.is_none() && state.is_user_speaking {
                 let doubt = speech_started.elapsed();
                 let has_words = turns.has_words();
@@ -1060,34 +1069,30 @@ impl Conversation {
                     state.is_user_speaking = false;
                     self.paused.store(false, Ordering::Relaxed);
                     self.changed.notify_all();
-                } else if has_words.is_none()
-                    && doubt > DOUBT
-                    && state.is_speaking()
-                    && let Some(probe) = turns.probe()
-                {
-                    checked = Instant::now();
-                    let _ = audio_out.send(probe);
+                } else if has_words.is_none() && doubt > DOUBT && state.is_speaking() {
+                    check_for_words = true;
                 }
             } else if is_noise && turns.has_words() == Some(true) {
                 is_noise = false;
                 state.is_user_speaking = true;
                 self.paused.store(true, Ordering::Relaxed);
                 self.changed.notify_all();
-            } else if is_noise
-                && state.is_speaking()
-                && checked.elapsed() > RECHECK
-                && let Some(probe) = turns.probe()
-            {
+            } else if is_noise && state.is_speaking() && checked.elapsed() > RECHECK {
                 // The user may have started to speak after the noise.
-                checked = Instant::now();
-                let _ = audio_out.send(probe);
+                check_for_words = true;
             }
             let step = turns.hear(&audio, detector.is_speech(&audio));
+            let probe = if check_for_words { turns.probe() } else { None };
+            // Publish the wanted pieces before the recognition thread can see them.
             *wanted.lock().unwrap() = turns.wanted();
+            if let Some((number, audio)) = probe {
+                checked = Instant::now();
+                let _ = audio_out.send((number, audio, checked));
+            }
             match step {
                 Step::Nothing => continue,
                 Step::Transcribe(number, audio) => {
-                    let _ = audio_out.send((number, audio));
+                    let _ = audio_out.send((number, audio, Instant::now()));
                 }
                 Step::Partial(text) => {
                     log!("PARTIAL TURN", "recognized part of an ongoing turn");

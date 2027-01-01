@@ -153,6 +153,7 @@ impl Turns {
                 self.audio.drain(..end);
             }
             if self.audio.len() >= LONGEST_PIECE {
+                self.probe = None;
                 let end = quietest(&self.audio);
                 let audio = self.audio.drain(..end).collect();
                 let number = self.next_number();
@@ -170,6 +171,7 @@ impl Turns {
             self.silence += audio.len();
         }
         if self.latest.is_none() && self.silence >= PAUSE {
+            self.probe = None;
             let number = self.next_number();
             self.latest = Some((
                 Piece {
@@ -477,6 +479,22 @@ mod tests {
         turns.reset();
         turns.transcribed(number, said("Late."));
         assert_eq!(turns.has_words(), None);
+    }
+
+    #[test]
+    fn the_full_transcript_supersedes_a_pending_speech_probe() {
+        let mut turns = Turns::default();
+        let audio = vec![0.0; samples(100)];
+        for _ in 0..15 {
+            turns.hear(&audio, true);
+        }
+        let (probe, _) = turns.probe().unwrap();
+        assert_eq!(turns.wanted(), [probe]);
+        let Step::Transcribe(piece, _) = turns.hear(&audio, false) else {
+            panic!("the pause must request a transcript");
+        };
+        assert_eq!(turns.wanted(), [piece]);
+        assert!(turns.probe().is_none());
     }
 
     #[test]

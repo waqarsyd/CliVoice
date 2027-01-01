@@ -130,6 +130,7 @@ impl Voice {
             .as_ref()
             .filter(|_| LANGUAGES.contains(&language))
         else {
+            crate::log::log!("SYSTEM VOICE", "sent speech to the system voice");
             return speak_with_system(text, paused, cancel);
         };
         let speaker = match speaker {
@@ -167,11 +168,15 @@ impl Voice {
                 opening = Some((samples, rate));
                 buffered_seconds = length;
             } else {
+                let first_audio = first || opening.is_some();
                 if let Some((buffered, buffered_rate)) = opening.take() {
                     speaker.play(&buffered, buffered_rate);
                     buffered_seconds = 0.0;
                 }
                 speaker.play(&samples, rate);
+                if first_audio {
+                    crate::log::log!("AUDIO QUEUED", "first natural speech queued for playback");
+                }
             }
             // Where each sentence ends is estimated from its length.
             let all: usize = part.iter().map(|sentence| sentence.len()).sum();
