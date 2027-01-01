@@ -11,6 +11,8 @@ Talk to your AI coding tool instead of typing. Everything for the voice tool is 
 
 Click the microphone at the top left of the floating window to mute CliVoice. A red crossed-out mic and **Microphone muted** confirm the input stream has closed. Spoken replies continue. Click again to resume in the same conversation. While muted, voice commands cannot reach CliVoice. Other apps may still use your microphone.
 
+On Windows, click **−** during a conversation to minimize the window to an orb. Drag it to either edge or click it to open the controls. **+** restores the full window, and the person icon opens the voice picker. Clicking outside the controls or pressing Esc collapses them.
+
 Click the small person next to the microphone to choose a voice in the floating window. Arrows and dots play samples. During a live preview, CliVoice pauses capture and plays the sample between spoken replies. **Use voice** saves your choice. **Back** or Esc cancels. Already generated audio finishes in its original voice.
 
 You can also enter `$voices` in Codex or `/voices` in the other supported CLIs, open **Choose a voice.bat** in `app`, or run `clivoice voices`. The voices always appear in the same floating window. CliVoice opens no other windows.

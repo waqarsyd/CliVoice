@@ -17,6 +17,9 @@ use crate::{
     models,
 };
 
+#[cfg(windows)]
+mod compact;
+
 /// The largest size of the window. Everything in it is laid out for this size,
 /// and made smaller together with the window.
 const SIZE: egui::Vec2 = vec2(328., 174.);
@@ -339,6 +342,8 @@ fn open(initial: Shown, only_picker: bool) -> Result<()> {
                 voice: crate::picker::saved().id,
                 refreshed: Instant::now(),
                 error: false,
+                #[cfg(windows)]
+                compact: None,
             }))
         }),
     )
@@ -360,6 +365,8 @@ struct Overlay {
     voice: u8,
     refreshed: Instant,
     error: bool,
+    #[cfg(windows)]
+    compact: Option<compact::Compact>,
     current: Arc<Mutex<Option<Shown>>>,
 }
 
@@ -373,29 +380,51 @@ impl eframe::App for Overlay {
     }
 
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        let Some(Shown {
+        let Some(shown) = *self.current.lock().unwrap() else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        };
+        let Shown {
             activity,
             level,
             log,
             capture,
             preview,
-        }) = *self.current.lock().unwrap()
-        else {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            return;
-        };
+        } = shown;
         let close_requested = ctx.input(|i| i.viewport().close_requested());
         if close_requested {
             self.close(ctx);
+            return;
+        }
+        self.refresh(ctx);
+        #[cfg(windows)]
+        if let Some(compact) = &mut self.compact {
+            match compact.show(ctx, shown) {
+                Some(compact::Action::Restore) => self.restore_full_window(ctx),
+                Some(compact::Action::ChooseVoice) => {
+                    self.restore_full_window(ctx);
+                    self.picker = Some(crate::picker::Picker::new(false));
+                }
+                Some(compact::Action::ToggleMute) => {
+                    self.send_control(if capture == CaptureState::Muted {
+                        b'U'
+                    } else {
+                        b'M'
+                    });
+                }
+                Some(compact::Action::End) => self.close(ctx),
+                None => {}
+            }
             return;
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
                 let window = Rect::from_min_size(ui.max_rect().min, SIZE);
+                let can_minimize = cfg!(windows) && !self.only_picker && self.picker.is_none();
                 let drag_area = Rect::from_min_max(
                     window.min + vec2(92., 0.),
-                    window.right_bottom() - vec2(35.0, 58.0),
+                    window.right_bottom() - vec2(if can_minimize { 74. } else { 35. }, 58.),
                 );
                 if ui
                     .interact(drag_area, ui.id().with("drag"), egui::Sense::drag())
@@ -405,23 +434,6 @@ impl eframe::App for Overlay {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
 
-                if self.refreshed.elapsed() > Duration::from_millis(250) {
-                    self.voice = crate::picker::saved().id;
-                    self.refreshed = Instant::now();
-                    if self.only_picker && handoff_path().is_ok_and(|path| path.exists()) {
-                        if let Some(picker) = &mut self.picker {
-                            picker.stop();
-                        }
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                    if crate::picker::request_path()
-                        .is_ok_and(|path| std::fs::remove_file(path).is_ok())
-                    {
-                        self.picker
-                            .get_or_insert_with(|| crate::picker::Picker::new(self.only_picker));
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    }
-                }
                 let (label, color, rate, _) = activity.style();
                 let size = level.max(crate::audio::output_level()) as f32 / 31.;
                 if let Some(picker) = self.picker.as_mut() {
@@ -538,31 +550,39 @@ impl eframe::App for Overlay {
                         Color32::from_white_alpha(if button.hovered() { 54 } else { 27 })
                     };
                     paint.circle_filled(center, 17., bg);
-                    let ink = Stroke::new(1.7_f32, Color32::WHITE);
-                    paint.rect_filled(
-                        Rect::from_center_size(center - vec2(0., 3.), vec2(6.5, 11.)),
-                        4.,
-                        Color32::WHITE,
-                    );
-                    let arc = (0..=16)
-                        .map(|i| {
-                            let angle = std::f32::consts::PI * i as f32 / 16.;
-                            center + vec2(angle.cos() * 6., angle.sin() * 6. - 1.)
-                        })
-                        .collect();
-                    paint.add(egui::Shape::line(arc, ink));
-                    paint.line_segment([center + vec2(0., 5.), center + vec2(0., 8.)], ink);
-                    paint.line_segment([center + vec2(-3., 8.), center + vec2(3., 8.)], ink);
-                    if muted {
-                        let slash = [center - vec2(8., 8.), center + vec2(8., 8.)];
-                        paint.line_segment(slash, Stroke::new(4.2_f32, bg));
-                        paint.line_segment(slash, ink);
-                    }
+                    paint_microphone(paint, center, muted, bg);
                     if button.clicked() {
                         self.send_control(if muted { b'U' } else { b'M' });
                     }
                 }
                 self.resize_grip(ui, window);
+                #[cfg(windows)]
+                if can_minimize {
+                    let center = window.right_top() + vec2(-55., 24.);
+                    let minimize = ui
+                        .interact(
+                            Rect::from_center_size(center, vec2(32., 44.)),
+                            ui.id().with("minimize"),
+                            egui::Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Minimize to orb");
+                    minimize.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Minimize to orb")
+                    });
+                    if minimize.hovered() {
+                        ui.painter()
+                            .circle_filled(center, 14., Color32::from_white_alpha(24));
+                    }
+                    ui.painter().line_segment(
+                        [center - vec2(5., 0.), center + vec2(5., 0.)],
+                        Stroke::new(1.6, Color32::LIGHT_GRAY),
+                    );
+                    if minimize.clicked() {
+                        self.compact = compact::Compact::new(ctx);
+                        ctx.request_repaint();
+                    }
+                }
                 let close_area =
                     Rect::from_center_size(window.right_top() + vec2(-19., 24.), vec2(36., 46.));
                 let close_label = if self.only_picker {
@@ -627,6 +647,35 @@ impl ResizeDrag {
 }
 
 impl Overlay {
+    fn refresh(&mut self, ctx: &egui::Context) {
+        if self.refreshed.elapsed() <= Duration::from_millis(250) {
+            return;
+        }
+        self.voice = crate::picker::saved().id;
+        self.refreshed = Instant::now();
+        if self.only_picker && handoff_path().is_ok_and(|path| path.exists()) {
+            if let Some(picker) = &mut self.picker {
+                picker.stop();
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if crate::picker::request_path().is_ok_and(|path| std::fs::remove_file(path).is_ok()) {
+            #[cfg(windows)]
+            self.restore_full_window(ctx);
+            self.picker
+                .get_or_insert_with(|| crate::picker::Picker::new(self.only_picker));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
+
+    #[cfg(windows)]
+    fn restore_full_window(&mut self, ctx: &egui::Context) {
+        if let Some(compact) = self.compact.take() {
+            compact.restore(ctx, self.scale);
+            self.still_since = None;
+        }
+    }
+
     fn send_control(&mut self, command: u8) {
         let mut out = std::io::stdout().lock();
         self.error = out.write_all(&[command]).and_then(|_| out.flush()).is_err();
@@ -763,6 +812,29 @@ impl Overlay {
     }
 }
 
+fn paint_microphone(paint: &egui::Painter, center: Pos2, muted: bool, background: Color32) {
+    let ink = Stroke::new(1.7, Color32::WHITE);
+    paint.rect_filled(
+        Rect::from_center_size(center - vec2(0., 3.), vec2(6.5, 11.)),
+        4.,
+        Color32::WHITE,
+    );
+    let arc = (0..=16)
+        .map(|i| {
+            let angle = std::f32::consts::PI * i as f32 / 16.;
+            center + vec2(angle.cos() * 6., angle.sin() * 6. - 1.)
+        })
+        .collect();
+    paint.add(egui::Shape::line(arc, ink));
+    paint.line_segment([center + vec2(0., 5.), center + vec2(0., 8.)], ink);
+    paint.line_segment([center + vec2(-3., 8.), center + vec2(3., 8.)], ink);
+    if muted {
+        let slash = [center - vec2(8., 8.), center + vec2(8., 8.)];
+        paint.line_segment(slash, Stroke::new(4.2, background));
+        paint.line_segment(slash, ink);
+    }
+}
+
 /// Where a window has to go to be completely on the screen, in pixels.
 fn moved_inside(window: Rect, screen: Rect) -> Option<Pos2> {
     let last = (screen.max - window.size()).max(screen.min);
@@ -823,6 +895,11 @@ fn voice_button(ui: &mut egui::Ui, center: Pos2, voice: u8) -> bool {
     let paint = ui.painter();
     let light = if button.hovered() { 54 } else { 27 };
     paint.circle_filled(center, 17., Color32::from_white_alpha(light));
+    paint_voice_icon(paint, center);
+    button.clicked()
+}
+
+fn paint_voice_icon(paint: &egui::Painter, center: Pos2) {
     let ink = Stroke::new(1.7_f32, Color32::WHITE);
     let arc = |middle: Pos2, radius: f32, from: f32, to: f32| {
         let points = (0..=12)
@@ -838,7 +915,6 @@ fn voice_button(ui: &mut egui::Ui, center: Pos2, voice: u8) -> bool {
     arc(center + vec2(-3., 7.5), 5.8, 180., 360.);
     arc(head, 7.2, -35., 35.);
     arc(head, 10.8, -38., 38.);
-    button.clicked()
 }
 
 /// Whether what the user says is being saved for development.
@@ -877,14 +953,13 @@ fn log_badge(ui: &mut egui::Ui, center: Pos2, is_on: bool) {
 
 /// A continuous light field under the controls. The lower corners follow
 /// circular arcs so the glow stays inside the transparent floating window.
-pub(crate) fn card(
-    ui: &mut egui::Ui,
+fn paint_light_field(
+    ui: &egui::Ui,
     rect: Rect,
-    title: &str,
-    detail: &str,
-    tint: Color32,
-    rate: f32,
-    intensity: f32,
+    (tint, rate, intensity): (Color32, f32, f32),
+    radius: f32,
+    [columns, rows]: [u32; 2],
+    opacity: u8,
 ) {
     let dt = ui.input(|i| i.stable_dt.min(0.08));
     let intensity = ui.ctx().data_mut(|d| {
@@ -899,17 +974,13 @@ pub(crate) fn card(
         *phase += dt * (2. + rate) * intensity;
         *phase
     });
-    let p = ui.painter().clone();
     let mut mesh = egui::Mesh::default();
-    let radius = rect.height() * 0.16;
-    const X: u32 = 52;
-    const Y: u32 = 40;
-    for j in 0..=Y {
-        let y = j as f32 / Y as f32;
+    for j in 0..=rows {
+        let y = j as f32 / rows as f32;
         let edge = (radius - y.min(1. - y) * rect.height()).max(0.);
         let inset = radius - (radius * radius - edge * edge).max(0.).sqrt();
-        for i in 0..=X {
-            let x = i as f32 / X as f32;
+        for i in 0..=columns {
+            let x = i as f32 / columns as f32;
             let a = 0.5 + 0.5 * (x * 9. + t).sin();
             let b = 0.5 + 0.5 * (x * 14. - t * 1.4).cos();
             let spread = 0.125 + 0.046 * a + 0.036 * b + intensity * (0.17 + 0.22 * a + 0.08 * b);
@@ -924,23 +995,44 @@ pub(crate) fn card(
                         * (0.68 + 0.65 * intensity)
                         * (light * (0.76 + 0.24 * b) + accent as f32 * 0.09)) as u8
             };
-            let c = Color32::from_rgb(
+            let c = Color32::from_rgba_unmultiplied(
                 channel(17., 17. + 24. * violet, 41. + 101. * violet, tint.r()),
                 channel(18., 38., 80. + 57. * cyan - 24. * violet, tint.g()),
                 channel(22., 65., 148. + 16. * a, tint.b()),
+                opacity,
             );
             mesh.colored_vertex(
                 rect.min + vec2(inset + x * (rect.width() - 2. * inset), y * rect.height()),
                 c,
             );
-            if i < X && j < Y {
-                let n = j * (X + 1) + i;
-                mesh.add_triangle(n, n + 1, n + X + 1);
-                mesh.add_triangle(n + 1, n + X + 2, n + X + 1);
+            if i < columns && j < rows {
+                let n = j * (columns + 1) + i;
+                mesh.add_triangle(n, n + 1, n + columns + 1);
+                mesh.add_triangle(n + 1, n + columns + 2, n + columns + 1);
             }
         }
     }
-    p.add(mesh);
+    ui.painter().add(mesh);
+}
+
+pub(crate) fn card(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    title: &str,
+    detail: &str,
+    tint: Color32,
+    rate: f32,
+    intensity: f32,
+) {
+    paint_light_field(
+        ui,
+        rect,
+        (tint, rate, intensity),
+        rect.height() * 0.16,
+        [52, 40],
+        255,
+    );
+    let p = ui.painter();
     let at = |x: f32, y: f32| rect.min + vec2(x * rect.width(), y * rect.height());
     let white = Color32::WHITE;
     // A title alone is in the middle, and may be a longer text.
@@ -1103,6 +1195,8 @@ mod tests {
                 still_since: None,
                 picker: None,
                 only_picker: false,
+                #[cfg(windows)]
+                compact: None,
                 voice: 0,
                 refreshed: Instant::now(),
                 error: false,

@@ -164,6 +164,10 @@ V1 is not complete until the acceptance tests in section 5 of the handover pass.
 - Closing the floating window ends the session, exits the popup process, stops audio and releases the models. A late agent request cannot reopen it. The user can start a fresh conversation through the existing idle MCP connection. The top-right X and native Windows close both passed packaged tests with generated audio. All 57 release tests and strict Clippy passed. [Popup shutdown audit](docs/CliVoice_Audit_2026-12-31.md#popup-shutdown-2027-01-01)
 - Recent live replies took about 4–5 seconds for local recognition and another 5–6 seconds from transcript delivery to the agent's next speech request. Talk instructions now put the short spoken acknowledgement first. The recognition worker skips superseded queued probes. Opt-in logs mark recognition queue delay and first natural audio queued. All 58 Windows release tests, strict Clippy, and a packaged timing replay passed. The first native Ubuntu CI run passed, and the cancelled macOS job's retired runner was replaced with `macos-15`. [Reply timing audit](docs/CliVoice_Audit_2026-12-31.md#checkpoint-review-and-reply-timing-2027-01-01)
 
+## Audit continuation, 2027-01-02
+
+- In the Windows conversation window, **−** minimizes to a draggable orb. The person button in its controls opens the live voice picker. Native desktop input at 150% display scaling verified drag and edge snap, capture mute and unmute, restoring the card, saving a voice choice and closing the conversation. The Windows archive was verified and installed. All 59 default release tests and strict Clippy passed. [Minimized window audit](docs/CliVoice_Audit_2026-12-31.md#minimized-windows-voice-window-2027-01-02)
+
 ## Name and other tools
 
 Researched on 2026-12-30; details and sources are in `docs/Name_and_Market_Report.html`.
