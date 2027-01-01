@@ -11,7 +11,11 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Stroke, vec2};
 
-use crate::{conversation::Conversation, log::log};
+use crate::{
+    conversation::{CaptureState, Conversation},
+    log::log,
+    models,
+};
 
 /// The largest size of the window. Everything in it is laid out for this size,
 /// and made smaller together with the window.
@@ -33,12 +37,23 @@ pub(crate) enum Activity {
 
 /// What the floating window shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum PreviewStatus {
+    Idle,
+    Queued,
+    Playing,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Shown {
     pub activity: Activity,
     /// The sound level, up to 31.
     pub level: u8,
     /// Whether the development log is on.
     pub log: bool,
+    pub capture: CaptureState,
+    pub preview: PreviewStatus,
 }
 
 impl Shown {
@@ -58,12 +73,22 @@ impl Shown {
         Some(Self {
             activity,
             level: bytes[0] >> 3,
-            log: bytes[1] != 0,
+            log: bytes[1] & 1 != 0,
+            capture: CaptureState::from_byte(bytes[1] >> 3),
+            preview: match (bytes[1] >> 1) & 3 {
+                1 => PreviewStatus::Queued,
+                2 => PreviewStatus::Playing,
+                3 => PreviewStatus::Unavailable,
+                _ => PreviewStatus::Idle,
+            },
         })
     }
 
     fn bytes(self) -> [u8; 2] {
-        [self.activity as u8 | (self.level << 3), self.log.into()]
+        [
+            self.activity as u8 | (self.level << 3),
+            u8::from(self.log) | (self.preview as u8) << 1 | (self.capture as u8) << 3,
+        ]
     }
 }
 
@@ -97,25 +122,34 @@ pub(crate) fn follow(conversation: Arc<Conversation>) {
         .name("clivoice-overlay".into())
         .spawn(move || {
             let mut previous = None;
-            let mut window = None;
-            while let Some(shown) = conversation.next_shown(previous) {
-                window = match (previous, shown, window) {
-                    (_, None, _) => None,
-                    (None, Some(shown), _) => {
-                        match OverlayProcess::start(shown, conversation.clone()) {
-                            Ok(window) => Some(window),
-                            Err(error) => {
-                                log!("OVERLAY", "could not start the window: {error:#}");
-                                None
+            let mut window: Option<OverlayProcess> = None;
+            while let Some(frame) = conversation.next_shown(previous) {
+                match frame {
+                    None => window = None,
+                    Some((session, shown)) => {
+                        if previous.is_some_and(|(old, _)| old != session) {
+                            window = None;
+                        }
+                        if let Some(child) = &mut window
+                            && (!matches!(child.child.try_wait(), Ok(None))
+                                || previous != frame && child.send(shown).is_err())
+                        {
+                            conversation.end_from_window(session);
+                            window = None;
+                            previous = frame;
+                            continue;
+                        }
+                        if window.is_none() {
+                            match OverlayProcess::start(session, shown, conversation.clone()) {
+                                Ok(next) => window = next,
+                                Err(error) => {
+                                    log!("OVERLAY", "could not start the window: {error:#}")
+                                }
                             }
                         }
                     }
-                    (Some(_), Some(shown), Some(mut window)) => {
-                        window.send(shown).ok().map(|()| window)
-                    }
-                    (Some(_), Some(_), None) => None,
-                };
-                previous = shown;
+                }
+                previous = frame;
             }
         });
     if let Err(error) = task {
@@ -138,10 +172,16 @@ pub(crate) fn without_console(command: &mut Command) {
 struct OverlayProcess {
     child: Child,
     input: Option<ChildStdin>,
+    _lease: std::fs::File,
 }
 
 impl OverlayProcess {
-    fn start(shown: Shown, conversation: Arc<Conversation>) -> Result<Self> {
+    fn start(session: u64, shown: Shown, conversation: Arc<Conversation>) -> Result<Option<Self>> {
+        let Some(lease) = window_lease()? else {
+            std::fs::write(handoff_path()?, b"")?;
+            return Ok(None);
+        };
+        let _ = std::fs::remove_file(handoff_path()?);
         // A child process gives the window its own main thread, as required
         // on macOS, and keeps renderer failures outside the voice server.
         let mut command = Command::new(std::env::current_exe()?);
@@ -162,14 +202,24 @@ impl OverlayProcess {
                 match byte[0] {
                     b'M' => conversation.request_mute(true),
                     b'U' => conversation.request_mute(false),
+                    b'E' => {
+                        conversation.end_from_window(session);
+                        break;
+                    }
+                    b'P' => conversation.request_preview(None),
+                    b'0'..=b'9' => conversation.request_preview(Some(byte[0] - b'0')),
                     _ => (),
                 }
             }
         });
         let input = child.stdin.take();
-        let mut window = Self { child, input };
+        let mut window = Self {
+            child,
+            input,
+            _lease: lease,
+        };
         window.send(shown)?;
-        Ok(window)
+        Ok(Some(window))
     }
 
     fn send(&mut self, shown: Shown) -> Result<()> {
@@ -207,12 +257,29 @@ pub(crate) fn run() -> Result<()> {
 
 /// Only choose a voice, without a conversation.
 pub(crate) fn run_picker() -> Result<()> {
+    let Some(_lease) = window_lease()? else {
+        std::fs::write(crate::picker::request_path()?, b"show")?;
+        return Ok(());
+    };
+    // This process owns the window. Discard a previous handoff left by a
+    // conversation that ended before it could claim it.
+    let _ = std::fs::remove_file(handoff_path()?);
     let shown = Shown {
         activity: Activity::Working,
         level: 0,
         log: false,
+        capture: CaptureState::Closed,
+        preview: PreviewStatus::Idle,
     };
     open(shown, true)
+}
+
+pub(crate) fn window_lease() -> Result<Option<std::fs::File>> {
+    models::try_lock(&models::home()?.join("voice-window.lock"))
+}
+
+fn handoff_path() -> Result<std::path::PathBuf> {
+    Ok(models::home()?.join("voice-window-handoff"))
 }
 
 fn open(initial: Shown, only_picker: bool) -> Result<()> {
@@ -226,6 +293,9 @@ fn open(initial: Shown, only_picker: bool) -> Result<()> {
             .with_always_on_top()
             .with_active(false)
             .with_taskbar(false),
+        persistence_path: std::env::var_os("CLIVOICE_DATA_DIR")
+            .and_then(|_| models::home().ok())
+            .map(|home| home.join("overlay.ron")),
         ..Default::default()
     };
     eframe::run_native(
@@ -263,7 +333,7 @@ fn open(initial: Shown, only_picker: bool) -> Result<()> {
                 last_zoom: creation.egui_ctx.zoom_factor(),
                 resizing: None,
                 still_since: None,
-                picker: only_picker.then(crate::picker::Picker::new),
+                picker: only_picker.then(|| crate::picker::Picker::new(true)),
                 only_picker,
                 current,
                 voice: crate::picker::saved().id,
@@ -281,7 +351,7 @@ struct Overlay {
     /// The zoom of the frame before, with which egui has placed the pointer.
     last_zoom: f32,
     /// The scale and the pointer's position when the user took the grip.
-    resizing: Option<(f32, egui::Vec2)>,
+    resizing: Option<ResizeDrag>,
     /// Where the window is, and since when.
     still_since: Option<(Rect, Instant)>,
     picker: Option<crate::picker::Picker>,
@@ -303,21 +373,26 @@ impl eframe::App for Overlay {
     }
 
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        self.fit_window(ctx);
-        self.stay_on_screen(ctx);
         let Some(Shown {
             activity,
             level,
             log,
+            capture,
+            preview,
         }) = *self.current.lock().unwrap()
         else {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         };
+        let close_requested = ctx.input(|i| i.viewport().close_requested());
+        if close_requested {
+            self.close(ctx);
+            return;
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
-                let window = ui.max_rect();
+                let window = Rect::from_min_size(ui.max_rect().min, SIZE);
                 let drag_area = Rect::from_min_max(
                     window.min + vec2(92., 0.),
                     window.right_bottom() - vec2(35.0, 58.0),
@@ -333,11 +408,17 @@ impl eframe::App for Overlay {
                 if self.refreshed.elapsed() > Duration::from_millis(250) {
                     self.voice = crate::picker::saved().id;
                     self.refreshed = Instant::now();
-                    if let Some(path) = crate::picker::request_path()
-                        && path.exists()
-                        && std::fs::remove_file(path).is_ok()
+                    if self.only_picker && handoff_path().is_ok_and(|path| path.exists()) {
+                        if let Some(picker) = &mut self.picker {
+                            picker.stop();
+                        }
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    if crate::picker::request_path()
+                        .is_ok_and(|path| std::fs::remove_file(path).is_ok())
                     {
-                        self.picker.get_or_insert_with(crate::picker::Picker::new);
+                        self.picker
+                            .get_or_insert_with(|| crate::picker::Picker::new(self.only_picker));
                         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
                 }
@@ -347,39 +428,39 @@ impl eframe::App for Overlay {
                     let id = picker.browsing;
                     let subtitle = if self.error {
                         "Could not save voice"
-                    } else if activity == Activity::Muted {
-                        "Microphone muted"
                     } else {
-                        picker.status()
+                        match preview {
+                            PreviewStatus::Queued => "Preview queued",
+                            PreviewStatus::Playing => "Playing preview",
+                            PreviewStatus::Unavailable => "Preview unavailable",
+                            PreviewStatus::Idle => picker.status(),
+                        }
                     };
                     let title = format!("Voice {id}");
                     card(ui, window, &title, subtitle, color, rate, size);
-                    if let Some(next) = selector(ui, window, id) {
+                    let audition = selector(ui, window, id);
+                    if let Some(next) = audition {
                         picker.audition(next);
                     }
                     let action = |label: &str| {
                         egui::Button::new(
-                            egui::RichText::new(label).size(13.).color(Color32::WHITE),
+                            egui::RichText::new(label)
+                                .size(13_f32.max(9. / ctx.zoom_factor()))
+                                .color(Color32::WHITE),
                         )
                         .fill(Color32::from_white_alpha(32))
                         .corner_radius(14.)
                     };
                     let back = ui
                         .put(
-                            Rect::from_center_size(
-                                window.center_top() + vec2(-53., 23.),
-                                vec2(64., 28.),
-                            ),
+                            Rect::from_center_size(window.min + vec2(85., 24.), vec2(64., 36.)),
                             action("Back"),
                         )
                         .clicked()
                         || ui.input(|i| i.key_pressed(egui::Key::Escape));
                     let apply = ui
                         .put(
-                            Rect::from_center_size(
-                                window.center_top() + vec2(38., 23.),
-                                vec2(98., 28.),
-                            ),
+                            Rect::from_center_size(window.min + vec2(167., 24.), vec2(96., 36.)),
                             action("Use voice"),
                         )
                         .clicked();
@@ -397,35 +478,59 @@ impl eframe::App for Overlay {
                         self.error = false;
                         if self.only_picker {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        } else {
+                            self.send_control(b'P');
                         }
+                    } else if !self.only_picker
+                        && let Some(next) = audition
+                    {
+                        self.send_control(b'0' + next);
+                    }
+                    if !self.only_picker {
+                        log_badge(ui, window.min + vec2(254., 23.), log);
                     }
                 } else {
                     let status = if self.error {
                         "Control unavailable"
                     } else {
-                        label
+                        match capture {
+                            CaptureState::Muting => "Muting microphone",
+                            CaptureState::Opening => "Starting microphone",
+                            CaptureState::Closing => "Closing microphone",
+                            _ => label,
+                        }
                     };
                     card(ui, window, status, "", color, rate, size);
                     log_badge(ui, window.center_top() + vec2(0., 23.), log);
-                    if voice_button(ui, window.min + vec2(66., 26.), self.voice) {
-                        self.picker = Some(crate::picker::Picker::new());
+                    let spacing = 16. * (1. - self.scale);
+                    if voice_button(ui, window.min + vec2(66. + spacing, 26.), self.voice) {
+                        self.picker = Some(crate::picker::Picker::new(false));
                     }
                 }
-                let muted = activity == Activity::Muted;
-                if std::env::var_os("CLIVOICE_MIC_CONTROL").is_some() {
+                let muted = capture == CaptureState::Muted;
+                if !self.only_picker && std::env::var_os("CLIVOICE_MIC_CONTROL").is_some() {
                     let center = window.min + vec2(27., 26.);
+                    let label = if muted {
+                        "Unmute microphone"
+                    } else if capture == CaptureState::PreviewPaused {
+                        "Mute microphone · currently paused for preview"
+                    } else {
+                        "Mute microphone"
+                    };
                     let button = ui
                         .interact(
-                            Rect::from_center_size(center, vec2(40., 40.)),
+                            Rect::from_center_size(
+                                center,
+                                vec2(38. + 12. * (1. - self.scale), 48.),
+                            ),
                             ui.id().with("mute"),
                             egui::Sense::click(),
                         )
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(if muted {
-                            "Unmute microphone"
-                        } else {
-                            "Mute microphone"
-                        });
+                        .on_hover_text(label);
+                    button.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                    });
                     let paint = ui.painter();
                     let bg = if muted {
                         Color32::from_rgb(205, 53, 73)
@@ -454,36 +559,37 @@ impl eframe::App for Overlay {
                         paint.line_segment(slash, ink);
                     }
                     if button.clicked() {
-                        let mut out = std::io::stdout().lock();
-                        if out
-                            .write_all(if muted { b"U" } else { b"M" })
-                            .and_then(|_| out.flush())
-                            .is_err()
-                        {
-                            self.error = true;
-                        }
+                        self.send_control(if muted { b'U' } else { b'M' });
                     }
                 }
                 self.resize_grip(ui, window);
-                if muted {
-                    return;
-                }
-                let hide =
-                    Rect::from_min_size(window.right_top() + vec2(-34.0, 7.0), vec2(27.0, 27.0));
-                let button = egui::Button::new(
-                    egui::RichText::new("×")
-                        .size(17.0)
-                        .color(Color32::LIGHT_GRAY),
-                )
-                .frame(false);
-                if ui
-                    .put(hide, button)
-                    .on_hover_text("Hide voice window")
-                    .clicked()
-                {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                let close_area =
+                    Rect::from_center_size(window.right_top() + vec2(-19., 24.), vec2(36., 46.));
+                let close_label = if self.only_picker {
+                    "Close voice picker"
+                } else {
+                    "End voice conversation"
+                };
+                let close = ui
+                    .interact(close_area, ui.id().with("close"), egui::Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(close_label);
+                close.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, close_label)
+                });
+                ui.painter().text(
+                    close_area.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "×",
+                    FontId::proportional(21.),
+                    Color32::LIGHT_GRAY,
+                );
+                if close.clicked() {
+                    self.close(ctx);
                 }
             });
+        self.fit_window(ctx);
+        self.stay_on_screen(ctx);
         self.last_zoom = ctx.zoom_factor();
         // Nothing moves while the microphone is muted.
         let is_still = activity == Activity::Muted && self.picker.is_none();
@@ -500,36 +606,72 @@ fn allowed_scale(scale: f32) -> f32 {
     }
 }
 
-/// The scale after the pointer has moved by `moved` from where it took the grip.
-fn dragged_scale(before: f32, moved: egui::Vec2) -> f32 {
-    allowed_scale(before + (moved.x / SIZE.x + moved.y / SIZE.y) / 2.)
+struct ResizeDrag {
+    scale: f32,
+    start: egui::Vec2,
+    horizontal: Option<bool>,
+}
+
+impl ResizeDrag {
+    fn scale_at(&mut self, pointer: egui::Vec2) -> f32 {
+        let travel = pointer - self.start;
+        if self.horizontal.is_none() && travel.abs().max_elem() < 2. {
+            return self.scale;
+        }
+        let movement = travel / SIZE;
+        let horizontal = *self
+            .horizontal
+            .get_or_insert(movement.x.abs() >= movement.y.abs());
+        allowed_scale(self.scale + if horizontal { movement.x } else { movement.y })
+    }
 }
 
 impl Overlay {
-    /// Make the zoom and the window follow the scale. The zoom changes with the
-    /// next frame, and only then does `SIZE` mean the new size.
-    fn fit_window(&self, ctx: &egui::Context) {
-        if ctx.zoom_factor() != self.scale {
-            ctx.set_zoom_factor(self.scale);
-            return;
+    fn send_control(&mut self, command: u8) {
+        let mut out = std::io::stdout().lock();
+        self.error = out.write_all(&[command]).and_then(|_| out.flush()).is_err();
+    }
+
+    fn close(&mut self, ctx: &egui::Context) {
+        if self.only_picker {
+            if let Some(picker) = &mut self.picker {
+                picker.stop();
+            }
+        } else {
+            self.send_control(b'E');
         }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// Viewport commands use the current frame's zoom, including when a new
+    /// zoom will take effect on the next frame.
+    fn fit_window(&self, ctx: &egui::Context) {
+        let zoom = ctx.zoom_factor();
+        if zoom != self.scale {
+            ctx.set_zoom_factor(self.scale);
+        }
+        let size = SIZE * (self.scale / zoom);
         let is_wrong = ctx.input(|i| {
             let view = i.viewport();
             view.minimized != Some(true)
                 && view.inner_rect.is_some_and(|rect| {
                     // The window has whole pixels, so it may differ by one.
-                    let pixels = (rect.size() - SIZE).abs() * i.pixels_per_point;
+                    let pixels = (rect.size() - size).abs() * i.pixels_per_point;
                     pixels.max_elem() > 1.5
                 })
         });
         if is_wrong {
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(SIZE));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
         }
     }
 
     /// Come back if the user has left the window partly outside the screen or
     /// behind the taskbar, where they could not find it again.
     fn stay_on_screen(&mut self, ctx: &egui::Context) {
+        if self.resizing.is_some() || ctx.input(|i| i.pointer.primary_down()) {
+            self.still_since = None;
+            return;
+        }
         let Some(rect) = ctx.input(|i| i.viewport().outer_rect) else {
             return;
         };
@@ -556,11 +698,30 @@ impl Overlay {
         let corner = window.right_bottom();
         let grip = ui
             .interact(
-                Rect::from_min_max(corner - vec2(26., 26.), corner),
+                Rect::from_min_max(corner - vec2(39., 38.), corner),
                 ui.id().with("resize"),
                 egui::Sense::drag(),
             )
-            .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+            .on_hover_cursor(egui::CursorIcon::ResizeNwSe)
+            .on_hover_text("Resize window · right-click for size controls");
+        grip.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Window size")
+        });
+        if grip.has_focus() {
+            let increment = ui.input(|i| {
+                i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowUp)
+            });
+            let decrement = ui.input(|i| {
+                i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowDown)
+            });
+            self.scale = allowed_scale(
+                self.scale + 0.05 * (i8::from(increment) - i8::from(decrement)) as f32,
+            );
+        }
+        grip.context_menu(|ui| {
+            ui.label("Window size");
+            ui.add(egui::Slider::new(&mut self.scale, SMALLEST..=1.).fixed_decimals(2));
+        });
         let is_active = grip.hovered() || grip.dragged();
         let ink = Color32::from_white_alpha(if is_active { 230 } else { 120 });
         for length in [6., 12.] {
@@ -581,11 +742,23 @@ impl Overlay {
                 _ => None,
             })
         });
+        if grip.drag_started() {
+            grip.request_focus();
+            if let Some(start) = ui.input(|i| i.pointer.press_origin()) {
+                self.resizing = Some(ResizeDrag {
+                    scale: self.scale,
+                    start: start.to_vec2() * self.last_zoom,
+                    horizontal: None,
+                });
+            }
+        }
+        if (grip.dragged() || grip.drag_stopped())
+            && let (Some(drag), Some(at)) = (&mut self.resizing, pointer)
+        {
+            self.scale = drag.scale_at(at);
+        }
         if !grip.dragged() {
             self.resizing = None;
-        } else if let Some(at) = pointer {
-            let (before, start) = *self.resizing.get_or_insert((self.scale, at));
-            self.scale = dragged_scale(before, at - start);
         }
     }
 }
@@ -636,14 +809,17 @@ fn usable_screen(_: Rect) -> Option<Rect> {
 
 /// The small button that opens the voice picker: a person who is speaking.
 fn voice_button(ui: &mut egui::Ui, center: Pos2, voice: u8) -> bool {
+    let zoom = ui.ctx().zoom_factor().max(SMALLEST);
     let button = ui
         .interact(
-            Rect::from_center_size(center, vec2(38., 40.)),
+            Rect::from_center_size(center, vec2(38_f32.max(23. / zoom), 48.)),
             ui.id().with("choose-voice"),
             egui::Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(format!("Choose voice. Now: voice {voice}"));
+    button
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Choose voice"));
     let paint = ui.painter();
     let light = if button.hovered() { 54 } else { 27 };
     paint.circle_filled(center, 17., Color32::from_white_alpha(light));
@@ -679,21 +855,22 @@ fn log_badge(ui: &mut egui::Ui, center: Pos2, is_on: bool) {
             "Log off",
             Color32::from_white_alpha(90),
             Color32::from_white_alpha(150),
-            "Nothing you say is saved.\nSay \"log\" to save it as text, to find problems.",
+            "The CliVoice development log is off.\nSay \"log\" to save diagnostics as text. Your coding agent manages its own transcripts.",
         )
     };
-    let rect = Rect::from_center_size(center, vec2(76., 22.));
+    let zoom = ui.ctx().zoom_factor().max(SMALLEST);
+    let rect = Rect::from_center_size(center, vec2(76., 22_f32.max(14. / zoom)));
     // It only answers to hovering, so the window can still be dragged by it.
     ui.interact(rect, ui.id().with("log"), egui::Sense::hover())
         .on_hover_text(explanation);
     let paint = ui.painter();
     paint.rect_filled(rect, 11., Color32::from_black_alpha(116));
-    paint.circle_filled(rect.left_center() + vec2(14., 0.), 3.5, dot);
+    paint.circle_filled(rect.left_center() + vec2(10., 0.), 3.5, dot);
     paint.text(
-        rect.left_center() + vec2(24., 0.),
+        rect.left_center() + vec2(18., 0.),
         egui::Align2::LEFT_CENTER,
         label,
-        FontId::proportional(12.),
+        FontId::proportional(12_f32.max(9. / zoom)),
         ink,
     );
 }
@@ -783,7 +960,7 @@ pub(crate) fn card(
         at(0.5, 0.56),
         egui::Align2::CENTER_CENTER,
         detail,
-        FontId::proportional(15.),
+        FontId::proportional(15_f32.max(9. / ui.ctx().zoom_factor())),
         Color32::from_rgb(224, 238, 255),
     );
 }
@@ -794,7 +971,7 @@ pub(crate) fn selector(ui: &mut egui::Ui, rect: Rect, id: u8) -> Option<u8> {
     let at = |x: f32, y: f32| rect.min + vec2(x * rect.width(), y * rect.height());
     let mut next = None;
     for (dir, label) in [(-1.0, "Previous voice"), (1.0, "Next voice")] {
-        let center = at(0.5 + dir * 0.405, 0.805);
+        let center = at(0.5 + dir * 0.31, 0.805);
         let r = ui
             .interact(
                 Rect::from_center_size(center, vec2(42., 42.)),
@@ -852,10 +1029,14 @@ mod tests {
 
     #[test]
     fn the_window_only_gets_smaller_than_its_full_size() {
-        assert_eq!(dragged_scale(1., vec2(50., 50.)), 1.);
-        assert_eq!(dragged_scale(1., SIZE * -0.25), 0.75);
-        assert_eq!(dragged_scale(0.75, SIZE * 0.25), 1.);
-        assert_eq!(dragged_scale(1., SIZE * -0.9), SMALLEST);
+        let mut drag = ResizeDrag {
+            scale: 1.,
+            start: egui::Vec2::ZERO,
+            horizontal: None,
+        };
+        assert_eq!(drag.scale_at(vec2(50., 50.)), 1.);
+        assert_eq!(drag.scale_at(SIZE * -0.25), 0.75);
+        assert_eq!(drag.scale_at(SIZE * -0.9), SMALLEST);
         assert_eq!(allowed_scale(f32::NAN), 1.);
     }
 
@@ -882,6 +1063,9 @@ mod tests {
                     events.push(button(at, true, points));
                 }
             }
+            if step == (last + 2) * 4 {
+                events.push(button(path[last], false, points));
+            }
             let mut input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, *window / points)),
                 events,
@@ -891,10 +1075,12 @@ mod tests {
             view.native_pixels_per_point = Some(screen);
             view.inner_rect = input.screen_rect;
             let output = ctx.run(input, |ctx| {
-                overlay.fit_window(ctx);
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
-                    .show(ctx, |ui| overlay.resize_grip(ui, ui.max_rect()));
+                    .show(ctx, |ui| {
+                        overlay.resize_grip(ui, Rect::from_min_size(ui.max_rect().min, SIZE))
+                    });
+                overlay.fit_window(ctx);
                 overlay.last_zoom = ctx.zoom_factor();
             });
             for command in &output.viewport_output[&egui::ViewportId::ROOT].commands {
@@ -907,7 +1093,7 @@ mod tests {
 
     #[test]
     fn the_grip_follows_the_pointer() {
-        for screen in [1., 1.5] {
+        for screen in [1., 1.25, 1.5, 2.] {
             let full = SIZE * screen;
             let inside = vec2(9., 9.);
             let mut overlay = Overlay {
@@ -933,7 +1119,16 @@ mod tests {
             let path: Vec<_> = [0.7, 0.8, 1.3].map(|part| full * part - inside).into();
             drag_grip(&mut overlay, &mut window, screen, &path);
             assert_eq!(overlay.scale, 1.);
-            assert_eq!(window, full);
+            assert_eq!(window, full.round());
+            for travel in [vec2(-full.x / 4., 0.), vec2(0., -full.y / 4.)] {
+                let start = full - inside;
+                // One movement event is sufficient on either axis.
+                drag_grip(&mut overlay, &mut window, screen, &[start, start + travel]);
+                assert!((overlay.scale - 0.75).abs() < 0.01, "{}", overlay.scale);
+                assert!((window - full * 0.75).abs().max_elem() < 2., "{window}");
+                let start = window - inside;
+                drag_grip(&mut overlay, &mut window, screen, &[start, start - travel]);
+            }
         }
     }
 
@@ -995,6 +1190,8 @@ mod tests {
                     activity,
                     level,
                     log,
+                    capture: CaptureState::Open,
+                    preview: PreviewStatus::Playing,
                 };
                 assert_eq!(Shown::read(&mut &shown.bytes()[..]), Some(shown));
             }

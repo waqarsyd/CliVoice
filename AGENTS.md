@@ -7,7 +7,7 @@ Goal: give existing AI coding agents a voice through a small set of tools, witho
 - **2026-12-30: Rust, not Python.** CliVoice should be for everyone, on Windows, macOS and Linux, and simple to install. This replaces the handover's Windows-first Python plan. `old-prototypes/voice-mcp-poc/` stays as a reference.
 - **2026-12-30: talking and working at the same time, ahead of the handover's V2.** The aim is what ChatGPT, Claude and Gemini do in their voice modes: "okay, I'll create it", and the work starts. It is built from their public documentation, not by taking their apps apart. So `speak` returns at once, and the microphone stays open from the first `listen` until the conversation ends.
 - **The agent runs the conversation,** by calling `listen` again after each turn. In Claude Code the `/talk` skill tells it how, and allows only the three voice tools without asking. Every other approval stays as it was.
-- **The talk startup uses the client's own command interface.** Claude Code, Gemini CLI, Qwen Code, Antigravity CLI, GitHub Copilot CLI and OpenCode use `/talk`. Current Codex CLI uses the `$talk` skill, also listed under `/skills`. The Rust server now exposes an MCP `talk` prompt for clients that support MCP prompts. Fresh registration, reruns, and preservation of existing Codex settings and unrelated talk skills passed with temporary files. The shipped executable still needs rebuilding for the new Rust installer and MCP prompt, and the new CLI conversation flows still need live testing.
+- **The talk startup uses the client's own command interface.** Claude Code, Gemini CLI, Qwen Code, Antigravity CLI, GitHub Copilot CLI and OpenCode use `/talk`. Current Codex CLI uses the `$talk` skill, also listed under `/skills`. The Rust server exposes an MCP `talk` prompt for clients that support MCP prompts. Fresh registration, reruns, and preservation of existing Codex settings and unrelated talk skills passed with temporary files. The live Windows Codex test is recorded in Audit remediation.
 - **Starting a conversation is the consent to keep the microphone open,** also during work. It closes at goodbye, on Esc during `listen`, after about three minutes in which nobody speaks, or two minutes after the last sign of life from the agent.
 - **A fourth tool, `voice_hook`, was necessary.** Claude Code can only be told something in the middle of its work by a hook, and hooks can call an MCP tool. The `/talk` skill defines two: after each tool, to pass on what the user said, and at the end of the turn, to close the microphone. Other agents get the same news in the result of `speak`. Claude Code's channels were not used: they are a preview, and wait for the next turn.
 - **Interruption by voice needs headphones or a learned voice.** Over loudspeakers, WebRTC's echo canceller (`sonora`, BSD, plain Rust) removes most of the agent's voice, and only the user's learned voice may interrupt, so that the rest cannot. Without a learned voice, the microphone is ignored while the agent speaks. If no voice is learned, speech pauses when anyone makes a sound, and goes on if it was not words.
@@ -133,15 +133,34 @@ The log of real conversations showed the problems: about a dozen turns in the lo
 
 ## Not tested
 
-- A coding task by voice from start to finish with a person. An open microphone keeps many earbuds in their lower-quality call mode for the whole conversation
-- Real human Hindi or Hinglish
-- Use from Codex CLI by a person
+- A full conversation using a separate physical microphone and Bluetooth earbuds kept in high-quality playback mode
+- A Hindi-only coding task and recognition quality across more real speakers. A Hinglish correction passed in the Windows Codex test below.
 - Linux and macOS. Nothing has been built or run there
 - The changes of 2026-12-31 with a real voice, microphone and headset, including `CLIVOICE_MICROPHONE`
 - Antigravity. It is not on this PC; the paths come from its documentation, which does not say whether `/talk` works in the desktop version
-- No results were recorded for muting and the voice picker
+- Muting and previews through physical clicks in an active conversation. Capture state transitions passed with a generated WAV.
 
 V1 is not complete until the acceptance tests in section 5 of the handover pass.
+
+## Audit remediation, 2026-12-31
+
+- The floating window tracks horizontal, vertical and diagonal resize gestures. The grip has a size slider and keyboard adjustment. The close button ends capture, and the log indicator stays visible in the picker. One window lease keeps the picker with the active session. Recorded voice previews play through the speech queue and pause capture while they play.
+- Capture state is reported separately from session state. A microphone explicitly chosen through `CLIVOICE_MICROPHONE` must match an available input. Muting and ending capture also work while recognition models are loading. CliVoice serializes microphone ownership across conversations.
+- Setup repairs stale Copilot paths, preserves Codex comments when changing a path, checks for concurrent settings edits, stages replacement executables and returns an error for failed client registrations. Model setup checks the contents of cached files and can continue using the system voice when optional model downloads fail.
+- CliVoice's source is MIT licensed. Third-party model terms are in `docs/Model_Notices.md`. The [CI workflow](.github/workflows/check.yml) covers release build and tests on Windows, Ubuntu and macOS. The Windows packaging script can use a local signing certificate and produces a SHA-256 checksum.
+- With explicit consent, Codex CLI 0.180.0 registered the local Windows build through temporary command overrides. On the first run the user heard the greeting and stayed silent. Codex reported silence and closed capture. On the next run, a real English request created a scratch file with `blue`, a real Hinglish correction changed it to `green`, and a spoken goodbye ended the conversation. The file content and closed microphone were verified. The transcript dropped the opening words of the Hinglish correction, but Codex understood the rest. Development logging was off. This test used Codex's real CLI and the laptop audio devices. A live loudspeaker barge-in, Windows multi-monitor resize and macOS/Linux runtime checks remain unverified.
+
+## Audit continuation, 2027-01-01
+
+- Verified the Windows 0.1.0 ZIP and SHA-256. The extracted executable starts and has ASLR, DEP and CFG enabled. The package scanner checks long and short local build paths in UTF-8 and UTF-16. Installed this executable at `app/clivoice.exe` and confirmed device and model readiness. Kept the previous executable for rollback. The ZIP remains unsigned because no available Windows code-signing certificate was found.
+- The standalone voice picker restored a reduced 440 × 233 pixel window at 150% DPI and processed a duplicate launch in the same window. Two simultaneous isolated installers produced one successful install and one lock error. Replacing a running executable left the old MCP process responsive.
+- The user enrolled their voice locally and spoke over a CliVoice reply through the laptop loudspeakers. The packaged build recognized the command, interrupted playback and closed the microphone after `Stop`. Logging was off. This check did not test other people speaking near the user.
+- The OSV check of 437 locked crates found one informational maintenance advisory for `ttf-parser`, pulled in by eframe. RustSec offers no patched version. [Audit report](docs/CliVoice_Audit_2026-12-31.md#remediation-and-continuation-2027-01-01)
+- The speech-gap benchmark reproduced a gap after a short opening sentence. The player now buffers the opening when its estimated playback duration cannot cover synthesis of the next part. The isolated benchmark passed after that change. Single-part acknowledgements still play as soon as they are ready.
+- First-time interactive setup offers local voice learning after the speech models and client registration are ready. The user must opt in and press Enter before recording. Setup remembers a completed or skipped choice and keeps existing prints. Unattended setup records nothing. Fresh Windows terminals passed the skip, synthetic enrollment and rerun checks. The user also completed the welcome flow with a real microphone in an isolated Windows profile, and `clivoice status` validated that profile's print. The final installed executable includes this welcome flow and the speech startup buffer.
+- The talk skills and MCP instructions now tell agents to voice the findings and milestones they report on screen and to answer natural status questions by meaning while continuing the task. The portable skill uses `voice_hook` at short checkpoints when there is no automatic hook. During continuous speech, `listen` can return a marked interim transcript after about 20 seconds and sends the full transcript after a pause. The Windows release tests and packaged MCP replay passed. `app/clivoice.exe` and the managed Codex skill were updated. An MCP process already running keeps its original executable until its client reconnects. [Hands-free audit](docs/CliVoice_Audit_2026-12-31.md#hands-free-progress-and-long-turns-2027-01-01)
+- The installed build passed a fresh Codex CLI test with generated speech. A natural status question reached Codex through `speak` during work, and Codex spoke the verified interim result and later closed capture. Claude Code 2.1.220 discovered the skill, and its signed-out state blocked the live test. [Hands-free audit](docs/CliVoice_Audit_2026-12-31.md#hands-free-progress-and-long-turns-2027-01-01)
+- Closing the floating window ends the session, exits the popup process, stops audio and releases the models. A late agent request cannot reopen it. The user can start a fresh conversation through the existing idle MCP connection. The top-right X and native Windows close both passed packaged tests with generated audio. All 57 release tests and strict Clippy passed. [Popup shutdown audit](docs/CliVoice_Audit_2026-12-31.md#popup-shutdown-2027-01-01)
 
 ## Name and other tools
 
@@ -153,10 +172,10 @@ Researched on 2026-12-30; details and sources are in `docs/Name_and_Market_Repor
 
 ## Next
 
-1. Have the user run `Learn my voice.bat`, hold a conversation, and read the WHO lines in the log. Check that they are heard and others are not, near and far from the microphone, in Hindi and English, and adjust `SAME` in `who.rs` if needed.
+1. Test the enrolled voice filter with other people nearby and with overlapping speech. Compare quiet, near and far speech in Hindi and English before changing `SAME` in `who.rs`.
 2. Have the user try a separate microphone with `CLIVOICE_MICROPHONE`, so that the earbuds stay in their high-quality mode, and compare the sound.
 3. Check whether the list of names helps with a real voice.
-4. Try it from Codex CLI.
-5. Try interrupting over real loudspeakers.
+4. Test corrections during long-running work across the supported CLIs.
+5. Check loudspeaker interruption in a noisier room and with a different microphone and speaker setup.
 6. Build and run on Linux and macOS.
-7. Before anyone else downloads the Windows program, sign it, and build it without local paths in it (`--remap-path-prefix`).
+7. Sign the remapped Windows package before distributing it.

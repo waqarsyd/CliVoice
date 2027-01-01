@@ -5,19 +5,19 @@ Talk to your AI coding tool instead of typing. Everything for the voice tool is 
 ## Use it
 
 1. Connect your headphones or earbuds.
-2. On Windows, double-click `app\Set up CliVoice.bat` once. It connects every supported coding tool on this computer. Do it again after installing another one, or after moving this folder. On other systems, run `clivoice install`.
-3. Open a new session. Enter `$talk` in Codex or `/talk` in the other [supported CLIs](clivoice/README.md#use). Speak after the greeting. The floating voice window shows when CliVoice is listening, hearing you or speaking, and when the agent is working. Drag it anywhere on screen. If it is in the way, drag its bottom right corner to make it smaller, down to half its size. On Windows it comes back by itself if you leave it partly outside the screen or behind the taskbar. **Got it** means that your words have reached the agent. On this PC you can press **Alt+Shift+S** in Windows Terminal instead, in any of these CLIs (in Gemini CLI, press Enter once more).
-4. Say "goodbye" to finish.
+2. With an extracted Windows package or a local installation in `app`, double-click **Set up CliVoice.bat**. For a fresh source checkout, [build CliVoice](clivoice/README.md#build) and run the new executable with `install`. On first interactive setup, you can teach CliVoice your voice or skip and start right away. Setup connects the supported coding tools it finds and prints a result for each one. Rerun it after installing another CLI or moving CliVoice.
+3. Open a new session. Enter `$talk` in Codex or `/talk` in the other [supported CLIs](clivoice/README.md#use). Speak after the greeting. **Got it** means that your words reached the agent. Drag the status area to move the window. Drag its bottom-right corner to resize it, or right-click that corner for the size slider. In Windows, an off-screen window returns to the visible work area. A configured Windows Terminal shortcut can also start a conversation.
+4. Say “goodbye” or click **×** to end the voice conversation and close its microphone.
 
 Click the microphone at the top left of the floating window to mute CliVoice. A red crossed-out mic and **Microphone muted** confirm the input stream has closed. Spoken replies continue. Click again to resume in the same conversation. While muted, voice commands cannot reach CliVoice. Other apps may still use your microphone.
 
-Click the small person next to the microphone to choose a voice in the floating window. Arrows and dots play samples. **Use voice** saves your choice. **Back** or Esc cancels. Already generated audio finishes in its original voice. The glow moves faster when CliVoice hears speech or speaks.
+Click the small person next to the microphone to choose a voice in the floating window. Arrows and dots play samples. During a live preview, CliVoice pauses capture and plays the sample between spoken replies. **Use voice** saves your choice. **Back** or Esc cancels. Already generated audio finishes in its original voice.
 
 You can also enter `$voices` in Codex or `/voices` in the other supported CLIs, open **Choose a voice.bat** in `app`, or run `clivoice voices`. The voices always appear in the same floating window. CliVoice opens no other windows.
 
 To try another natural voice, say “Switch to voice 5 and speak at speed 1.2.” The agent can set `voice` (0–9) and `speed` (0.7–1.5) on `speak`. These settings carry over to spoken replies until the voice server exits. The defaults are voice 0 and speed 1.05. The system fallback voice keeps its own settings.
 
-**Do this once, if other people talk near you:** double-click `Learn my voice.bat` in the `app` folder and read the text aloud. After that it listens only to you. `Forget my voice.bat` deletes what it learned. It also lets you interrupt when you use loudspeakers instead of headphones.
+To set up or refresh voice learning later, run **Learn my voice.bat** and speak for 25 seconds. CliVoice applies the learned voice filter from the next conversation. **Forget my voice.bat** removes the saved print.
 
 If something goes wrong, say "log" during the conversation or enter `$log` in Codex or `/log` in another supported CLI. CliVoice gives you the local log path. The top of the floating window always shows **Log on**, with an orange dot, or **Log off**. Ask the agent to check the entries while you reproduce the issue.
 
@@ -56,3 +56,7 @@ These have to stay where the other programs look for them:
 - `C:\Users\<you>\.claude\skills\talk`: the copy of `/talk` that Claude Code uses
 - `C:\Users\<you>\.agents\skills\talk`: the copy of `$talk` that Codex uses
 - `C:\Users\<you>\.claude.json` and `.codex\config.toml`: tell Claude and Codex where `app/clivoice.exe` is
+
+## License
+
+CliVoice source code is released under the [MIT License](LICENSE). Speech models and bundled third-party libraries retain their own terms. [Model and dependency notices](docs/Model_Notices.md)

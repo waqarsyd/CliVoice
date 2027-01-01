@@ -444,6 +444,7 @@ dependencies = [
  "sonora",
  "tokio",
  "tokio-util",
+ "toml_edit",
  "ureq 3.6.1",
  "windows",
 ]

@@ -1,6 +1,10 @@
 use crate::{models, speech};
 use anyhow::Result;
-use std::{fs, sync::mpsc, thread};
+use std::{
+    fs,
+    sync::{Arc, mpsc},
+    thread,
+};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -33,40 +37,46 @@ pub(crate) fn read(home: &std::path::Path) -> Selection {
 
 pub(crate) fn save(home: &std::path::Path, id: u8) -> Result<()> {
     anyhow::ensure!(id < 10, "Invalid voice");
-    fs::create_dir_all(home)?;
-    let temp = home.join(format!("voice-id-{}.tmp", std::process::id()));
-    fs::write(&temp, id.to_string())?;
-    fs::rename(temp, home.join("voice-id.txt"))?;
-    Ok(())
+    models::write_private(&home.join("voice-id.txt"), id.to_string().as_bytes())
 }
 
 pub(crate) struct Picker {
     pub(crate) browsing: u8,
     message: String,
-    jobs: mpsc::Sender<(u8, CancellationToken)>,
-    results: mpsc::Receiver<String>,
-    playing: Option<(u8, CancellationToken)>,
+    jobs: Option<mpsc::Sender<(u8, u64, CancellationToken)>>,
+    results: mpsc::Receiver<(u64, String)>,
+    playing: Option<CancellationToken>,
+    request: u64,
 }
 
 impl Picker {
-    pub(crate) fn new() -> Self {
-        let (jobs, input) = mpsc::channel::<(u8, CancellationToken)>();
+    pub(crate) fn new(standalone: bool) -> Self {
+        let (jobs, input) = mpsc::channel::<(u8, u64, CancellationToken)>();
         let (output, results) = mpsc::channel();
-        thread::spawn(move || {
-            let mut voice = None;
-            for (id, cancel) in input {
-                if cancel.is_cancelled() {
-                    continue;
-                }
-                let result = (|| -> Result<()> {
-                    if voice.is_none() {
-                        voice = Some(speech::Voice::load()?);
+        let jobs = standalone.then(|| {
+            thread::spawn(move || {
+                let mut voice = None;
+                for (id, request, cancel) in input {
+                    if cancel.is_cancelled() {
+                        continue;
                     }
-                    speech::set_voice(Some(id), None).map_err(anyhow::Error::msg)?;
-                    voice.as_ref().unwrap().preview(&cancel)
-                })();
-                let _ = output.send(result.err().map(|e| format!("{e:#}")).unwrap_or_default());
-            }
+                    let result = (|| -> Result<()> {
+                        let _lease = crate::audio::claim_input()?;
+                        if voice.is_none() {
+                            voice = Some(speech::Voice::load()?);
+                        }
+                        voice
+                            .as_ref()
+                            .unwrap()
+                            .preview(id, &mut None, &Arc::default(), &cancel)
+                    })();
+                    let _ = output.send((
+                        request,
+                        result.err().map(|e| format!("{e:#}")).unwrap_or_default(),
+                    ));
+                }
+            });
+            jobs
         });
         Self {
             browsing: saved().id,
@@ -74,56 +84,63 @@ impl Picker {
             results,
             message: String::new(),
             playing: None,
+            request: 0,
         }
     }
     pub(crate) fn audition(&mut self, id: u8) {
         self.stop();
         self.browsing = id;
+        let Some(jobs) = &self.jobs else {
+            return;
+        };
         let token = CancellationToken::new();
         self.message.clear();
-        if self.jobs.send((id, token.clone())).is_ok() {
-            self.playing = Some((id, token));
+        self.request += 1;
+        if jobs.send((id, self.request, token.clone())).is_ok() {
+            self.playing = Some(token);
         } else {
             self.message = "Preview unavailable".into();
         }
     }
     pub(crate) fn stop(&mut self) {
-        if let Some((_, token)) = self.playing.take() {
+        if let Some(token) = self.playing.take() {
             token.cancel();
         }
     }
     pub(crate) fn status(&mut self) -> &'static str {
-        while let Ok(message) = self.results.try_recv() {
-            self.message = message;
+        while let Ok((request, message)) = self.results.try_recv() {
+            if request == self.request {
+                self.message = message;
+                self.playing = None;
+            }
         }
         if !self.message.is_empty() {
             "Preview unavailable"
+        } else if self.playing.is_some() {
+            "Playing preview"
         } else {
             "Choose a voice"
         }
     }
 }
 
+impl Drop for Picker {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 // Give an existing conversation first chance to show its own controls.
-pub(crate) fn request_path() -> Option<std::path::PathBuf> {
-    Some(models::home().ok()?.join("show-voice-picker"))
+pub(crate) fn request_path() -> Result<std::path::PathBuf> {
+    Ok(models::home()?.join("show-voice-picker"))
 }
 
 /// Open the picker in the floating window: in the one of a running conversation,
 /// or else in one of its own. There is never a second kind of window.
 pub fn run() -> Result<()> {
-    if let Some(path) = request_path()
-        && fs::write(&path, b"show").is_ok()
-    {
-        for _ in 0..20 {
-            thread::sleep(std::time::Duration::from_millis(40));
-            if !path.exists() {
-                return Ok(());
-            }
-        }
-        if fs::remove_file(&path).is_err() && !path.exists() {
-            return Ok(());
-        }
+    if crate::overlay::window_lease()?.is_none() {
+        fs::write(request_path()?, b"show")?;
+        return Ok(());
     }
     let mut command = std::process::Command::new(std::env::current_exe()?);
     command

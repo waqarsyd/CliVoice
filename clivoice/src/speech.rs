@@ -66,18 +66,30 @@ pub struct Voice {
 }
 
 impl Voice {
-    pub fn preview(&self, cancel: &CancellationToken) -> Result<()> {
-        anyhow::ensure!(
-            self.natural.is_some(),
-            "Run clivoice setup to download natural voices."
-        );
-        self.speak(
-            "Hi there. What would you like to work on today?",
-            Some("en"),
-            &mut None,
-            &Arc::default(),
-            cancel,
-        )?;
+    pub fn preview(
+        &self,
+        id: u8,
+        speaker: &mut Option<Speaker>,
+        paused: &Arc<AtomicBool>,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let natural = self
+            .natural
+            .as_ref()
+            .context("Run clivoice setup to download natural voices")?;
+        let text = "Hi there. What would you like to work on today?";
+        let Some(sample) =
+            generate_in_style(natural, text, "en", 8, (i32::from(id), 1.05), cancel)?
+        else {
+            return Ok(());
+        };
+        let speaker = match speaker {
+            Some(speaker) => speaker,
+            None => speaker.insert(Speaker::open(paused, cancel)?),
+        };
+        let rate = sample.sample_rate() as u32;
+        speaker.play(&finished(sample.samples(), rate, text), rate);
+        speaker.finish(cancel)?;
         Ok(())
     }
     pub fn load() -> Result<Self> {
@@ -133,8 +145,11 @@ impl Voice {
         let mut rest = &sentences[..];
         // Seconds for each unit of `work`, as measured on this computer.
         let mut pace = None;
+        let mut opening = None;
+        let mut buffered_seconds = 0.0;
         while !rest.is_empty() {
-            let (count, steps) = next_part(rest, speaker.seconds_left(), pace);
+            let first = pace.is_none();
+            let (count, steps) = next_part(rest, speaker.seconds_left() + buffered_seconds, pace);
             let (part, after) = rest.split_at(count);
             rest = after;
             let words = part.join(" ");
@@ -143,12 +158,22 @@ impl Voice {
             else {
                 break;
             };
-            pace = Some(started.elapsed().as_secs_f32() / work(&words, steps));
+            let measured_pace = started.elapsed().as_secs_f32() / work(&words, steps);
+            pace = Some(measured_pace);
             let rate = audio.sample_rate() as u32;
             let samples = finished(audio.samples(), rate, &words);
-            speaker.play(&samples, rate);
-            // Where each sentence ends is estimated from its length.
             let length = samples.len() as f32 / rate as f32;
+            if first && buffer_opening(rest, length, measured_pace) {
+                opening = Some((samples, rate));
+                buffered_seconds = length;
+            } else {
+                if let Some((buffered, buffered_rate)) = opening.take() {
+                    speaker.play(&buffered, buffered_rate);
+                    buffered_seconds = 0.0;
+                }
+                speaker.play(&samples, rate);
+            }
+            // Where each sentence ends is estimated from its length.
             let all: usize = part.iter().map(|sentence| sentence.len()).sum();
             let mut said = 0;
             for sentence in part {
@@ -157,7 +182,7 @@ impl Voice {
             }
             seconds += length;
         }
-        let heard = seconds - speaker.finish(cancel)?;
+        let heard = seconds - buffered_seconds - speaker.finish(cancel)?;
         let finished = ends.iter().filter(|&&end| end <= heard + 0.05).count();
         let rest = sentences[finished..].join(" ");
         Ok((!rest.is_empty()).then_some(rest))
@@ -167,6 +192,17 @@ impl Voice {
 /// How long a part takes to prepare, in units that depend on the computer.
 fn work(text: &str, steps: i32) -> f32 {
     (text.chars().count() + 50) as f32 * steps as f32
+}
+
+const TIMING_MARGIN: f32 = 1.3;
+const FEWEST_STEPS: i32 = 5;
+
+/// Hold a short opener until the next part is ready if even its fastest
+/// synthesis would outlast the opener. Single-part replies can play at once.
+fn buffer_opening(remaining: &[&str], duration: f32, pace: f32) -> bool {
+    remaining
+        .first()
+        .is_some_and(|next| work(next, FEWEST_STEPS) * pace * TIMING_MARGIN >= duration)
 }
 
 /// How many of `sentences` to speak in one breath, and in how many steps. The
@@ -180,12 +216,12 @@ fn next_part(sentences: &[&str], left: f32, pace: Option<f32>) -> (usize, i32) {
         return (1, 8);
     };
     // Other programs may take part of the processor in the meantime.
-    let is_in_time = |text: &str, steps| work(text, steps) * pace * 1.3 < left;
+    let is_in_time = |text: &str, steps| work(text, steps) * pace * TIMING_MARGIN < left;
     let Some(steps) = [12, 8]
         .into_iter()
         .find(|&steps| is_in_time(sentences[0], steps))
     else {
-        return (1, 5);
+        return (1, FEWEST_STEPS);
     };
     let count = (2..=sentences.len())
         .take_while(|&count| {
@@ -444,6 +480,17 @@ fn generate(
         let mut style = STYLE.lock().unwrap();
         (style.0.resolve(crate::picker::saved()), style.1)
     };
+    generate_in_style(natural, text, language, num_steps, (sid, speed), cancel)
+}
+
+fn generate_in_style(
+    natural: &OfflineTts,
+    text: &str,
+    language: &str,
+    num_steps: i32,
+    (sid, speed): (i32, f32),
+    cancel: &CancellationToken,
+) -> Result<Option<sherpa_onnx::GeneratedAudio>> {
     crate::log::log!("VOICE STYLE", "voice {sid}, speed {speed}");
     let options = GenerationConfig {
         sid,
@@ -701,10 +748,11 @@ mod tests {
         let sentences = sentences(text);
         let mut rest = &sentences[..];
         let started = std::time::Instant::now();
-        let (mut heard_until, mut pace) = (0.0_f32, None);
+        let (mut heard_until, mut pace, mut buffered_seconds) = (0.0_f32, None, 0.0);
         while !rest.is_empty() {
             let now = started.elapsed().as_secs_f32();
-            let (count, steps) = next_part(rest, (heard_until - now).max(0.0), pace);
+            let (count, steps) =
+                next_part(rest, (heard_until - now).max(0.0) + buffered_seconds, pace);
             let words = rest[..count].join(" ");
             rest = &rest[count..];
             let audio = generate(natural, &words, "en", steps, &live)
@@ -712,12 +760,22 @@ mod tests {
                 .unwrap();
             let ready = started.elapsed().as_secs_f32();
             let is_first = pace.is_none();
-            pace = Some((ready - now) / work(&words, steps));
+            let measured_pace = (ready - now) / work(&words, steps);
+            pace = Some(measured_pace);
             println!("{ready:.2} s: {steps} steps for \"{words}\"");
-            assert!(is_first || ready < heard_until + 0.3, "a gap");
             let rate = audio.sample_rate() as u32;
             let length = finished(audio.samples(), rate, &words).len() as f32 / rate as f32;
-            heard_until = heard_until.max(ready) + length;
+            if is_first && buffer_opening(rest, length, measured_pace) {
+                buffered_seconds = length;
+                println!("Holding the opening until the next part is ready");
+            } else {
+                assert!(
+                    is_first || buffered_seconds > 0.0 || ready < heard_until + 0.3,
+                    "a gap"
+                );
+                heard_until = heard_until.max(ready) + buffered_seconds + length;
+                buffered_seconds = 0.0;
+            }
         }
     }
 
@@ -734,6 +792,9 @@ mod tests {
         assert_eq!(next_part(&all, 1.3, pace), (1, 12));
         assert_eq!(next_part(&all, 9.0, pace), (3, 12));
         assert_eq!(next_part(&all[..2], 9.0, pace), (2, 12));
+        assert!(!buffer_opening(&[], 1.2, 0.002));
+        assert!(!buffer_opening(&[long], 1.2, 0.0007));
+        assert!(buffer_opening(&[long], 1.2, 0.002));
     }
 
     #[test]

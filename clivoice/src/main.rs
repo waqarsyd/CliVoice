@@ -145,6 +145,10 @@ fn main() -> Result<()> {
             println!("{USAGE}");
             Ok(())
         }
+        ["version" | "--version" | "-V"] => {
+            println!("CliVoice {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         _ => bail!("Unknown command.\n\n{USAGE}"),
     }
 }
@@ -152,10 +156,15 @@ fn main() -> Result<()> {
 const LESSON: Duration = Duration::from_secs(25);
 
 fn learn(never: &CancellationToken) -> Result<()> {
+    models::SPEAKER
+        .path()
+        .context("Voice learning needs the optional speaker model")?;
+    audio::describe_input()?;
     println!(
         "\
-Read this aloud in your normal voice, wearing the microphone as you usually do.
-Nobody else should be talking. Read it again if you finish early.
+Use the microphone you normally use. Speak in your own language or read the
+passage below. If you finish early, read it again. Choose a quiet room where
+you are the only person speaking.
 
   Hello, this is my voice. I want to talk to my computer while I work.
   Please create a small website, and tell me when it is ready.
@@ -170,10 +179,17 @@ recording away. `clivoice forget` deletes the voice print.
         LESSON.as_secs()
     );
     if stdin().is_terminal() {
-        println!("Press Enter when you are ready, or Ctrl+C to stop.");
-        stdin().read_line(&mut String::new())?;
+        println!("Press Enter when you are ready, or type skip to go back.");
+        let mut ready = String::new();
+        anyhow::ensure!(
+            stdin().read_line(&mut ready)? != 0 && ready.trim().is_empty(),
+            "Voice learning was cancelled"
+        );
+    } else if audio::fake_microphone().is_none() {
+        bail!("Run `clivoice learn` in an interactive terminal to confirm microphone recording");
     }
     audio::prepare_thread();
+    let _capture = audio::claim_input()?;
     let mut microphone = audio::Microphone::open(never)?;
     println!("Recording. Read aloud now.");
     let wanted = LESSON.as_secs() as usize * audio::SAMPLE_RATE as usize;
@@ -193,6 +209,7 @@ recording away. `clivoice forget` deletes the voice print.
 fn listen(seconds: Option<u64>, never: CancellationToken) -> Result<()> {
     let options = server::ListenRequest {
         say: None,
+        start: true,
         language: None,
         wait_seconds: server::default_wait(),
         seconds,

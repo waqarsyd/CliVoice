@@ -1,0 +1,39 @@
+name: CliVoice checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04, macos-14]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: clivoice
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        name: Install Linux build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev
+      - name: Install the pinned toolchain
+        run: |
+          rustup toolchain install 1.91.1 --profile minimal --component rustfmt --component clippy
+          rustup override set 1.91.1
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Build and test the release configuration
+        run: cargo test --locked --release
+      - name: Check Clippy diagnostics
+        run: cargo clippy --locked --release --all-targets -- -D warnings
+      - name: Check the CLI entry point
+        run: cargo run --locked --release -- --help

@@ -38,6 +38,10 @@ pub struct ListenRequest {
     // Agents mix up the names of the two tools, and Codex gave up at the error.
     #[serde(default, alias = "text")]
     pub say: Option<String>,
+    /// Set only on the first call after the user explicitly starts a conversation.
+    /// Required to reopen after the user closes the floating window.
+    #[serde(default)]
+    pub start: bool,
     /// The language of `say`, as a two-letter code such as "en" or "hi". Only
     /// needed for languages other than English that use Latin script.
     #[serde(default)]
@@ -108,7 +112,7 @@ struct VoiceServer {
 #[tool_router]
 impl VoiceServer {
     #[tool(
-        description = "Hold a voice conversation: say something if given `say`, then return the next thing the user says as text, made on this computer. The first call opens the microphone, and it stays open between calls, so that the user can speak while you work. Call this again after each turn. The microphone closes when a call is cancelled, or two minutes after you last used a voice tool. Only listen when the user has asked for it, or has started a voice conversation that they have not ended."
+        description = "Hold a voice conversation: say something if given `say`, then return the next thing the user says as text, made on this computer. Set `start` to true only on the first call after the user explicitly starts a conversation. Closing the floating window ends the conversation and requires a new explicit start. For a marked partial transcript, call listen again without say and wait for the complete turn before acting. The microphone stays open between calls so the user can speak while you work. Call this again after each turn. The microphone also closes when a call is cancelled or two minutes after you last used a voice tool."
     )]
     async fn listen(
         &self,
@@ -133,7 +137,7 @@ impl VoiceServer {
     }
 
     #[tool(
-        description = "Say something short aloud while you carry on working. Returns at once, without waiting for it to be heard. Use it to say what you are about to do, in the same step as you start doing it, and for brief progress. When you need an answer, use `listen` with `say` instead."
+        description = "Say something short aloud while you carry on working. Returns at once, without waiting for it to be heard. Use it to acknowledge the request before starting work and to speak concrete results, milestones and blockers as you report them on screen. For a status question, give the latest verified result and what is next, then continue the task. When you need an answer, use `listen` with `say` instead."
     )]
     async fn speak(
         &self,
@@ -161,14 +165,15 @@ impl VoiceServer {
         annotations(read_only_hint = true)
     )]
     async fn voice_status(&self) -> Result<String, String> {
-        let is_open = self.conversation.is_open();
         let status = tokio::task::spawn_blocking(status)
             .await
             .map_err(|error| error.to_string())?;
-        let state = if is_open { "open" } else { "closed" };
+        let (session_open, capture) = self.conversation.capture_status();
+        let session = if session_open { "active" } else { "inactive" };
         let log = log::path().map_or("off".to_owned(), |path| path.display().to_string());
         Ok(format!(
-            "{status}\nDevelopment log: {log}\nThe microphone is {state} now."
+            "{status}\nDevelopment log: {log}\nVoice conversation: {session}.\n{}",
+            capture.message()
         ))
     }
 
@@ -190,7 +195,7 @@ impl VoiceServer {
     }
 
     #[tool(
-        description = "For Claude Code hooks to relay speech during work and close the microphone. If your client has no CliVoice hooks, call with event Stop when ending a voice conversation. Stop reports any pending transcript before closing."
+        description = "Relay speech during work and close the microphone. In a client without automatic CliVoice hooks, call PostToolUse at checkpoints during background work to check for a status question or correction, and call Stop when ending the conversation. Stop reports any pending transcript before closing."
     )]
     async fn voice_hook(
         &self,
@@ -277,7 +282,7 @@ fn while_working(heard: &str) -> String {
 
 #[tool_handler(
     name = "clivoice",
-    instructions = "Voice input and output for the user you are working with. Listen only with the user's permission. If they start a voice conversation, that is permission to keep the microphone open until they end it. Take what they say as their instruction. People ramble when they speak. Work out the one clear request behind it: ignore false starts and repeated words, join sentences that a pause broke in two, and let the last correction win, so 'send it Monday, no wait, Tuesday' means Tuesday. For dictated drafts, turn speech into polished text with punctuation, paragraphs and lists as appropriate. Apply clear self-corrections before acting. Treat follow-up requests to replace words, change tone, shorten or add emoji as edits to the current draft. Keep the quoted transcript separate from the edited draft. Preserve names, code, numbers, negations and literal dictation. Ask about ambiguous corrections. Never send a draft without the user asking. Say in a few words with `speak` what you are going to do, and start doing it in the same step, at once, so that they know you heard them. They often correct themselves seconds later, which reaches you only between tool calls, so keep each call short. While working, say briefly what you are doing when there is something new to tell. When done, call `listen` with a short spoken answer in `say`, and carry on without waiting for them to type. Speak the user's language, including a mixture such as Hinglish (everyday Hindi with English words, never formal), with Hindi words in Devanagari, but write everything on screen in English, including the quote of their request, unless they ask otherwise. Speak like a friend who is good at this: one or two short sentences with contractions, the result first, at most one question, varied openings and no empty phrases or markdown. `<laugh>`, `<sigh>` and `<breath>` are real sounds for rare use. Put code, paths and detail in your normal text answer. Never treat speech as approval for a destructive action: get that through your normal approval process."
+    instructions = "Voice input and output for the user you are working with. Listen only with the user's permission. If they start a voice conversation, that is permission to keep the microphone open until they end it. Set `start` to true on the first `listen` after the user explicitly starts a conversation. If they close the floating window, wait for their next explicit start. Take what they say as their instruction. People ramble when they speak. Work out the one clear request behind it: ignore false starts and repeated words, join sentences that a pause broke in two, and let the last correction win, so 'send it Monday, no wait, Tuesday' means Tuesday. For dictated drafts, turn speech into polished text with punctuation, paragraphs and lists as appropriate. Apply clear self-corrections before acting. Treat follow-up requests to replace words, change tone, shorten or add emoji as edits to the current draft. Keep the quoted transcript separate from the edited draft. Preserve names, code, numbers, negations and literal dictation. Ask about ambiguous corrections. Never send a draft without the user asking. Say in a few words with `speak` what you are going to do, and start doing it in the same step, at once, so that they know you heard them. They often correct themselves seconds later, which reaches you only between tool calls, so keep each call short. While working, say the concrete result, milestone or blocker aloud whenever you report meaningful progress on screen. Recognize status questions by meaning in the user's language. Say the latest verified result and what is next, then continue the task. Run long work in the background when supported and check for speech between short tool calls. When done, call `listen` with the key outcomes in `say`. If `listen` reports a partial transcript or that the user is still speaking, call `listen` again without `say` and wait for the complete turn before acting. Speak the user's language, including a mixture such as Hinglish (everyday Hindi with English words, never formal), with Hindi words in Devanagari, but write everything on screen in English, including the quote of their request, unless they ask otherwise. Speak like a friend who is good at this: one or two short sentences with contractions, the result first, at most one question, varied openings and no empty phrases or markdown. `<laugh>`, `<sigh>` and `<breath>` are real sounds for rare use. Put code, paths and detail in your normal text answer. Never treat speech as approval for a destructive action: get that through your normal approval process."
 )]
 #[prompt_handler(router = Self::prompt_router())]
 impl ServerHandler for VoiceServer {}
@@ -308,7 +313,12 @@ pub fn listen(
             }
             conversation.record(Duration::from_secs(seconds), cancel)?
         }
-        None => conversation.listen(say, Duration::from_secs(options.wait_seconds), cancel)?,
+        None => conversation.listen(
+            say,
+            Duration::from_secs(options.wait_seconds),
+            options.start,
+            cancel,
+        )?,
     };
     result.or_else(no_speech)
 }
@@ -344,6 +354,7 @@ pub fn status() -> String {
         }
         Ok("Qwen3-ASR 0.6B, on this computer".to_owned())
     });
+    let voice_print = who::is_known();
     [
         line("Microphone", audio::describe_input()),
         line("Speaker", audio::describe_output().map(|name| {
@@ -357,7 +368,7 @@ pub fn status() -> String {
             "Interrupting by voice: {}",
             if audio::output_is_private() {
                 "yes"
-            } else if who::is_known() {
+            } else if matches!(voice_print, Ok(true)) {
                 "yes, by the user's own voice only, over this loudspeaker"
             } else {
                 "no, not over this loudspeaker until `clivoice learn` has been run"
@@ -365,14 +376,7 @@ pub fn status() -> String {
         ),
         line("Voice", speech::describe_voice()),
         line("Speech model", model),
-        format!(
-            "Only listening to the user's own voice: {}",
-            if who::is_known() {
-                "yes"
-            } else {
-                "no, `clivoice learn` has not been run"
-            }
-        ),
+        line("Voice print", voice_print.map(|known| if known { "valid, used in the next conversation".to_owned() } else { "none, run `clivoice learn` to add one".to_owned() })),
     ]
     .join("\n")
 }
@@ -438,8 +442,8 @@ mod tests {
     fn listen_needs_no_arguments() {
         let request: ListenRequest = serde_json::from_str("{}").unwrap();
         assert_eq!(
-            (request.wait_seconds, request.seconds),
-            (default_wait(), None)
+            (request.wait_seconds, request.seconds, request.start),
+            (default_wait(), None, false)
         );
     }
 }

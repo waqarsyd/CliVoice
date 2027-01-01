@@ -1,9 +1,10 @@
 //! The speech models: where they are kept, and downloading them.
 
 use std::{
-    fs::{self, File},
+    fs::{self, File, TryLockError},
     io::{Read, Write},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
@@ -140,8 +141,7 @@ pub mod voice {
 }
 
 /// Everything that `clivoice setup` downloads.
-const ALL: [Model; 15] = [
-    SPEAKER,
+const RECOGNITION: [Model; 7] = [
     VAD,
     ears::FRONTEND,
     ears::ENCODER,
@@ -149,6 +149,8 @@ const ALL: [Model; 15] = [
     ears::MERGES,
     ears::TOKENIZER,
     ears::VOCABULARY,
+];
+const NATURAL_VOICE: [Model; 7] = [
     voice::DURATION_PREDICTOR,
     voice::TEXT_ENCODER,
     voice::VECTOR_ESTIMATOR,
@@ -159,11 +161,24 @@ const ALL: [Model; 15] = [
 ];
 
 pub fn install_all() -> Result<()> {
-    ALL.iter().try_for_each(Model::install)
+    RECOGNITION.iter().try_for_each(Model::install)?;
+    if let Err(error) = SPEAKER.install() {
+        eprintln!("Optional voice learning is unavailable: {error:#}");
+    }
+    eprintln!(
+        "Supertonic 3 is subject to the OpenRAIL-M model license, including Attachment A: https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE"
+    );
+    if let Err(error) = NATURAL_VOICE.iter().try_for_each(Model::install) {
+        eprintln!(
+            "Optional natural voices could not be installed. Your system voice is available as a fallback: {error:#}"
+        );
+    }
+    Ok(())
 }
 
 pub fn are_installed() -> bool {
-    ALL.iter()
+    RECOGNITION
+        .iter()
         .all(|model| model.is_installed().is_ok_and(|is_installed| is_installed))
 }
 
@@ -189,9 +204,50 @@ pub fn folder() -> Result<PathBuf> {
 
 /// Where CliVoice lives if the user has not chosen a folder.
 pub fn home() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("CLIVOICE_DATA_DIR") {
+        return Ok(std::path::absolute(path)?);
+    }
     let dirs = directories::ProjectDirs::from("", "", "clivoice")
         .context("This user account has no home folder to keep CliVoice in")?;
     Ok(dirs.data_local_dir().to_owned())
+}
+
+/// The operating system releases the lock when the owning process exits.
+pub(crate) fn try_lock(path: &Path) -> Result<Option<File>> {
+    fs::create_dir_all(path.parent().context("The lock needs a parent directory")?)?;
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => {
+            Err(error).with_context(|| format!("Could not lock {}", path.display()))
+        }
+    }
+}
+
+pub(crate) fn write_private(path: &Path, content: &[u8]) -> Result<()> {
+    fs::create_dir_all(path.parent().context("The file needs a parent directory")?)?;
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temp)?;
+    let written = file.write_all(content).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result.with_context(|| format!("Could not save {}", path.display()))
 }
 
 impl Model {
@@ -200,7 +256,8 @@ impl Model {
     }
 
     fn is_installed(&self) -> Result<bool> {
-        Ok(fs::metadata(self.location()?).is_ok_and(|meta| meta.len() == self.size))
+        Ok(fs::metadata(self.location()?)
+            .is_ok_and(|meta| meta.is_file() && meta.len() == self.size))
     }
 
     /// The path of the downloaded model, or an error saying how to download it.
@@ -216,25 +273,49 @@ impl Model {
     /// Download the model unless it is already here, reporting progress on stderr.
     fn install(&self) -> Result<()> {
         let target = self.location()?;
+        let _model = try_lock(&target.with_extension("download.lock"))?
+            .with_context(|| format!("Another setup is downloading {}", self.file))?;
         if self.is_installed()? {
-            eprintln!("{} is already downloaded.", self.file);
-            return Ok(());
+            let mut existing = File::open(&target)?;
+            let mut checksum = Sha256::new();
+            let mut buffer = vec![0; 1 << 20];
+            loop {
+                let size = existing.read(&mut buffer)?;
+                if size == 0 {
+                    break;
+                }
+                checksum.update(&buffer[..size]);
+            }
+            if self.matches(checksum) {
+                eprintln!("{} is already verified.", self.file);
+                return Ok(());
+            }
+            eprintln!(
+                "{} failed verification and will be downloaded again.",
+                self.file
+            );
         }
-        fs::create_dir_all(target.parent().unwrap())?;
         // Only a complete, verified file ever gets the final name.
         let partial = target.with_extension("part");
-        let result = self.download(&partial);
+        let result = self
+            .download(&partial)
+            .and_then(|()| fs::rename(&partial, &target).map_err(Into::into));
         if result.is_err() {
             let _ = fs::remove_file(&partial);
         }
         result.with_context(|| format!("{} could not be downloaded", self.file))?;
-        fs::rename(&partial, &target)?;
         eprintln!("\r{}: saved to {}", self.file, target.display());
         Ok(())
     }
 
     fn download(&self, partial: &PathBuf) -> Result<()> {
-        let mut response = ureq::get(self.url).call()?;
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(30 * 60)))
+            .timeout_connect(Some(Duration::from_secs(20)))
+            .timeout_recv_response(Some(Duration::from_secs(30)))
+            .build();
+        let agent: ureq::Agent = config.into();
+        let mut response = agent.get(self.url).call()?;
         let mut body = response.body_mut().as_reader();
         let mut file = File::create(partial)?;
         let mut hash = Sha256::new();
@@ -244,6 +325,9 @@ impl Model {
             let count = body.read(&mut buffer)?;
             if count == 0 {
                 break;
+            }
+            if done + count as u64 > self.size {
+                bail!("the download is larger than the expected model file");
             }
             hash.update(&buffer[..count]);
             file.write_all(&buffer[..count])?;
@@ -255,14 +339,18 @@ impl Model {
             }
         }
         file.sync_all()?;
+        if done != self.size || !self.matches(hash) {
+            bail!("the downloaded file is incomplete or was altered (checksum mismatch)");
+        }
+        Ok(())
+    }
+
+    fn matches(&self, hash: Sha256) -> bool {
         let actual: String = hash
             .finalize()
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        if actual != self.sha256 {
-            bail!("the downloaded file is incomplete or was altered (checksum mismatch)");
-        }
-        Ok(())
+        actual == self.sha256
     }
 }

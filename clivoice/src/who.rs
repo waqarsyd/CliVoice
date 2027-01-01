@@ -5,7 +5,7 @@
 //! leaves the computer. `clivoice forget` deletes it. Without a voice print,
 //! everyone is taken to be the user.
 
-use std::{fs, ops::Range, path::PathBuf};
+use std::{fs, io::ErrorKind, ops::Range, path::PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use sherpa_onnx::{SpeakerEmbeddingExtractor, SpeakerEmbeddingExtractorConfig};
@@ -45,18 +45,11 @@ pub struct Who {
 impl Who {
     /// `None` if the user has not taught it their voice.
     pub fn load() -> Result<Option<Self>> {
-        let path = file()?;
-        if !path.exists() {
+        let Some(contents) = read_print()? else {
             return Ok(None);
-        }
+        };
         let extractor = extractor()?;
-        let user = fs::read_to_string(&path)?
-            .split_whitespace()
-            .map(str::parse)
-            .collect::<std::result::Result<Vec<f32>, _>>()
-            .ok()
-            .filter(|print| print.len() == extractor.dim() as usize)
-            .context("The saved voice print is damaged. Run `clivoice learn` again")?;
+        let user = validate_print(&contents, extractor.dim() as usize)?;
         Ok(Some(Self { extractor, user }))
     }
 
@@ -119,8 +112,7 @@ pub fn learn(audio: &[f32]) -> Result<f32> {
     let (print, agreement) = learn_from(&extractor()?, audio)?;
     let numbers: Vec<_> = print.iter().map(f32::to_string).collect();
     let path = file()?;
-    fs::write(&path, numbers.join("\n"))
-        .with_context(|| format!("Could not save {}", path.display()))?;
+    models::write_private(&path, numbers.join("\n").as_bytes())?;
     Ok(agreement)
 }
 
@@ -160,26 +152,70 @@ fn learn_from(extractor: &SpeakerEmbeddingExtractor, audio: &[f32]) -> Result<(V
 
 /// Delete the voice print. Returns whether there was one.
 pub fn forget() -> Result<bool> {
-    let path = file()?;
-    if !path.exists() {
-        return Ok(false);
+    let mut removed = false;
+    for path in [Some(file()?), legacy_file()?].into_iter().flatten() {
+        match fs::remove_file(&path) {
+            Ok(()) => removed = true,
+            Err(error) if error.kind() == ErrorKind::NotFound => (),
+            Err(error) => {
+                return Err(error).with_context(|| format!("Could not delete {}", path.display()));
+            }
+        }
     }
-    fs::remove_file(&path).with_context(|| format!("Could not delete {}", path.display()))?;
-    Ok(true)
+    Ok(removed)
 }
 
-pub fn is_known() -> bool {
-    file().is_ok_and(|path| path.exists())
+pub fn is_known() -> Result<bool> {
+    match read_print()? {
+        Some(contents) => {
+            validate_print(&contents, extractor()?.dim() as usize)?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
 }
 
-/// Next to the models. A test with a fake microphone has its own, next to the
-/// recording, so that it neither uses nor replaces the user's.
+/// Keep new prints in per-user data. A test with a WAV has a separate print.
 fn file() -> Result<PathBuf> {
     let folder = match audio::fake_microphone() {
         Some(recording) => recording.with_file_name(""),
-        None => models::folder()?,
+        None => models::home()?,
     };
     Ok(folder.join("my-voice.txt"))
+}
+
+fn legacy_file() -> Result<Option<PathBuf>> {
+    if audio::fake_microphone().is_some() {
+        return Ok(None);
+    }
+    Ok(Some(models::folder()?.join("my-voice.txt")))
+}
+
+fn read_print() -> Result<Option<String>> {
+    for path in [Some(file()?), legacy_file()?].into_iter().flatten() {
+        match fs::read_to_string(&path) {
+            Ok(contents) => return Ok(Some(contents)),
+            Err(error) if error.kind() == ErrorKind::NotFound => (),
+            Err(error) => return Err(error).context("The saved voice print could not be read"),
+        }
+    }
+    Ok(None)
+}
+
+fn validate_print(contents: &str, dimensions: usize) -> Result<Vec<f32>> {
+    let invalid =
+        "The saved voice print is damaged. Run `clivoice learn` again or `clivoice forget`";
+    let print: Vec<f32> = contents
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<std::result::Result<_, _>>()
+        .context(invalid)?;
+    let norm = print.iter().map(|value| value * value).sum::<f32>();
+    ensure!(
+        print.len() == dimensions && norm.is_finite() && norm > 0.,
+        "{invalid}"
+    );
+    Ok(print)
 }
 
 fn extractor() -> Result<SpeakerEmbeddingExtractor> {
@@ -231,6 +267,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn damaged_voice_prints_are_reported() {
+        for damaged in ["NaN 1", "inf 0", "0 0", "1", "one two"] {
+            assert!(validate_print(damaged, 2).is_err());
+        }
+        assert_eq!(validate_print("0.5 0.5", 2).unwrap(), [0.5, 0.5]);
+    }
+
+    #[test]
     fn windows_cover_everything() {
         let found: Vec<_> = starts(WINDOW * 2 + 100).collect();
         assert_eq!(found, [0, SECOND, SECOND * 2, SECOND * 2 + 100]);
@@ -263,8 +307,13 @@ mod tests {
                 .flatten()
                 .collect();
             // Some of the recordings are shorter than the user's will be.
-            while speech_in(&lesson).len() < ENOUGH {
-                lesson.extend(lesson.clone());
+            let voiced = speech_in(&lesson).len();
+            assert!(
+                voiced > 0,
+                "No usable training audio for {person} in CLIVOICE_TEST_VOICES"
+            );
+            if voiced < ENOUGH {
+                lesson = lesson.repeat(ENOUGH.div_ceil(voiced) + 1);
             }
             let extractor = extractor().unwrap();
             let (user, _) = learn_from(&extractor, &lesson).unwrap();

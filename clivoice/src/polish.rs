@@ -171,23 +171,40 @@ pub fn is_nod(text: &str) -> bool {
 /// Put together what was heard between pauses. The speech model ends each piece
 /// with a full stop, even where the user only stopped to think.
 pub fn join<'a>(pieces: impl IntoIterator<Item = &'a str>) -> String {
+    join_pieces(pieces.into_iter().map(|text| (text, false)))
+}
+
+/// A forced cut interrupted continuous speech. Its terminal full stop came
+/// from the recognizer's segment boundary, even if the words looked complete.
+pub fn join_pieces<'a>(pieces: impl IntoIterator<Item = (&'a str, bool)>) -> String {
+    let verbatim = std::env::var("CLIVOICE_INPUT").as_deref() == Ok("verbatim");
     let mut whole = String::new();
-    for piece in pieces {
+    let mut forced_cut = false;
+    for (piece, cut_after) in pieces {
         let piece = piece.trim();
         if piece.is_empty() {
             continue;
         }
         if whole.is_empty() {
             whole = piece.to_owned();
+            forced_cut = cut_after;
             continue;
         }
         let ends_openly = is_hanging(&whole) || whole.ends_with("..") || whole.ends_with('…');
-        if ends_openly && !whole.ends_with(['?', '!']) {
+        if !verbatim && (forced_cut || ends_openly) && !whole.ends_with(['?', '!']) {
             whole.truncate(whole.trim_end_matches(['.', '…', '।', ' ']).len());
             whole.push(' ');
             let (first, rest) = piece.split_at(piece.find(' ').unwrap_or(piece.len()));
             // Leave names as they are.
-            if first != "I" && SMALL.contains(&plain(first).as_str()) {
+            let plain_first = plain(first);
+            let ordinary_words = [
+                "button", "change", "close", "file", "folder", "open", "price", "run", "save",
+                "test", "text", "window",
+            ];
+            if first != "I"
+                && (SMALL.contains(&plain_first.as_str())
+                    || ordinary_words.contains(&plain_first.as_str()))
+            {
                 whole.push_str(&first.to_lowercase());
             } else {
                 whole.push_str(first);
@@ -197,6 +214,7 @@ pub fn join<'a>(pieces: impl IntoIterator<Item = &'a str>) -> String {
             whole.push(' ');
             whole.push_str(piece);
         }
+        forced_cut = cut_after;
     }
     whole
 }
@@ -449,5 +467,17 @@ mod tests {
             "Turn it on. Then stop."
         );
         assert_eq!(join(["", "Do this."]), "Do this.");
+        assert_eq!(
+            join_pieces([("Update the total.", true), ("Price at the top.", false)]),
+            "Update the total price at the top."
+        );
+        assert_eq!(
+            join_pieces([("Can you open it?", true), ("Codex needs this.", false)]),
+            "Can you open it? Codex needs this."
+        );
+        assert_eq!(
+            join(["Read the result and.", "Close the window."]),
+            "Read the result and close the window."
+        );
     }
 }

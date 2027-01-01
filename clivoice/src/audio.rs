@@ -57,32 +57,55 @@ fn is_recoverable(error: &cpal::Error) -> bool {
 
 /// Try to open a device until it works, `RECOVERY` has passed or `cancel` fires.
 fn keep_trying<T>(cancel: &CancellationToken, open: impl Fn() -> Result<T>) -> Result<T> {
-    let deadline = Instant::now() + RECOVERY;
-    loop {
-        match open() {
-            Err(_) if Instant::now() < deadline && !cancel.is_cancelled() => {
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            result => return result,
-        }
-    }
+    keep_trying_while(cancel, || true, open)?.context("Opening the audio device was cancelled")
 }
 
-/// The microphone named by CLIVOICE_MICROPHONE, or part of its name. `None` if it
-/// is not set or not connected, so that the default one is used.
-fn chosen_input() -> Option<Device> {
-    let wanted = std::env::var("CLIVOICE_MICROPHONE")
-        .ok()?
-        .trim()
-        .to_lowercase();
-    if wanted.is_empty() {
-        return None;
+fn keep_trying_while<T>(
+    cancel: &CancellationToken,
+    wanted: impl Fn() -> bool,
+    open: impl Fn() -> Result<T>,
+) -> Result<Option<T>> {
+    let deadline = Instant::now() + RECOVERY;
+    while !cancel.is_cancelled() && wanted() {
+        match open() {
+            Err(_) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            result => return result.map(Some),
+        }
     }
-    cpal::default_host().input_devices().ok()?.find(|device| {
-        device
-            .description()
-            .is_ok_and(|about| about.name().to_lowercase().contains(&wanted))
-    })
+    Ok(None)
+}
+
+fn chosen_input(host: &cpal::Host, wanted: &str) -> Result<Device> {
+    let keyword = wanted.to_lowercase();
+    let matches = host.input_devices()?.filter_map(|device| {
+        let description = device.description().ok()?;
+        let name = description.name();
+        name.to_lowercase()
+            .contains(&keyword)
+            .then(|| (device, name.to_owned()))
+    });
+    let mut matches: Vec<_> = matches.collect();
+    if matches
+        .iter()
+        .any(|(_, name)| name.to_lowercase() == keyword)
+    {
+        matches.retain(|(_, name)| name.to_lowercase() == keyword);
+    }
+    match matches.len() {
+        0 => bail!(
+            "The microphone selected by CLIVOICE_MICROPHONE ({wanted}) is unavailable. Reconnect it or change the setting"
+        ),
+        1 => Ok(matches.pop().unwrap().0),
+        _ => {
+            let names: Vec<_> = matches.into_iter().map(|(_, name)| name).collect();
+            bail!(
+                "CLIVOICE_MICROPHONE ({wanted}) matches more than one input: {}. Use a unique device name",
+                names.join(", ")
+            );
+        }
+    }
 }
 
 /// Whether listening makes everything sound like a telephone. A Bluetooth
@@ -106,15 +129,17 @@ pub fn has_call_quality() -> bool {
 
 fn default_input() -> Result<(Device, SupportedStreamConfig)> {
     prepare_thread();
-    let device = match chosen_input() {
-        Some(device) => device,
-        None => cpal::default_host().default_input_device().context(
+    let host = cpal::default_host();
+    let choice = std::env::var("CLIVOICE_MICROPHONE").unwrap_or_default();
+    let device = match choice.trim() {
+        "" => host.default_input_device().context(
             "No microphone found. Connect one and make it the default input device in the system sound settings",
         )?,
+        wanted => chosen_input(&host, wanted)?,
     };
     let config = device
         .default_input_config()
-        .context("The default microphone could not be opened")?;
+        .context("The selected microphone could not be opened")?;
     Ok((device, config))
 }
 
@@ -122,6 +147,14 @@ fn default_input() -> Result<(Device, SupportedStreamConfig)> {
 /// without recording anyone. Nothing is heard from the speakers then, either.
 pub fn fake_microphone() -> Option<PathBuf> {
     std::env::var_os("CLIVOICE_FAKE_MICROPHONE").map(PathBuf::from)
+}
+
+pub(crate) fn claim_input() -> Result<std::fs::File> {
+    let path = match fake_microphone() {
+        Some(path) => path.with_extension("microphone.lock"),
+        None => crate::models::home()?.join("microphone.lock"),
+    };
+    crate::models::try_lock(&path)?.context("Another CliVoice session is using the microphone. End that conversation before starting a new one")
 }
 
 /// Describe the default microphone without recording from it.
@@ -192,6 +225,13 @@ impl Microphone {
         keep_trying(cancel, Self::try_open)
     }
 
+    pub fn open_while(
+        cancel: &CancellationToken,
+        wanted: impl Fn() -> bool,
+    ) -> Result<Option<Self>> {
+        keep_trying_while(cancel, wanted, Self::try_open)
+    }
+
     fn try_open() -> Result<Self> {
         if let Some(path) = fake_microphone() {
             return Self::play_recording(path.to_str().context("The path is not Unicode")?);
@@ -253,12 +293,18 @@ impl Microphone {
 
     /// Wait for more audio and return it as 16 kHz mono.
     pub fn next(&mut self, cancel: &CancellationToken) -> Result<Vec<f32>> {
+        self.next_while(cancel, || true)?
+            .context("Recording was cancelled")
+    }
+
+    pub fn next_while(
+        &mut self,
+        cancel: &CancellationToken,
+        wanted: impl Fn() -> bool,
+    ) -> Result<Option<Vec<f32>>> {
         let deadline = Instant::now() + STALL;
-        loop {
+        while !cancel.is_cancelled() && wanted() {
             std::thread::sleep(Duration::from_millis(20));
-            if cancel.is_cancelled() {
-                bail!("Recording was cancelled");
-            }
             let mut capture = self.capture.lock().unwrap();
             if let Some(error) = capture.error.take() {
                 drop(capture);
@@ -266,7 +312,10 @@ impl Microphone {
                     return Err(anyhow!(error).context("The microphone stopped working"));
                 }
                 let had_echo = self.echo.is_some();
-                *self = Self::open(cancel)?;
+                let Some(reopened) = Self::open_while(cancel, &wanted)? else {
+                    return Ok(None);
+                };
+                *self = reopened;
                 self.remove_echo(had_echo);
                 continue;
             }
@@ -274,15 +323,16 @@ impl Microphone {
                 let mono = std::mem::take(&mut capture.mono);
                 drop(capture);
                 let heard = self.resampler.push(&mono);
-                return Ok(match &mut self.echo {
+                return Ok(Some(match &mut self.echo {
                     Some(echo) => echo.clean(&heard),
                     None => heard,
-                });
+                }));
             }
             if Instant::now() > deadline {
                 bail!("The microphone is not delivering any audio. Check that it is connected");
             }
         }
+        Ok(None)
     }
 
     /// Whether to remove the sound of the speakers. Without any echo, it could

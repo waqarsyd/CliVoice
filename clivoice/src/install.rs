@@ -22,11 +22,34 @@ const CODEX_TIMEOUT: &str = "tool_timeout_sec = 130";
 
 /// Install into `folder`, or where it already is, or in the user's data folder.
 pub fn install(folder: Option<&str>) -> Result<()> {
+    let home = models::home()?;
+    let _install = models::try_lock(&home.join("install.lock"))?
+        .context("Another CliVoice installation is in progress")?;
+    let language_file = home.join("languages.txt");
+    let saved = read_file(&language_file)?;
     let known = known_languages();
-    let languages = match &known {
-        Some(languages) => languages.clone(),
+    let welcome = home.join("voice-welcome.txt");
+    let welcome_choice = read_file(&welcome)?;
+    let offer_welcome = match welcome_choice.as_deref() {
+        Some("pending") => true,
+        Some(_) => false,
+        None => saved.is_none() && known.is_none() && registered_programs().is_empty(),
+    };
+    if offer_welcome && welcome_choice.is_none() {
+        write_settings(&welcome, None, "pending")?;
+        if stdin().is_terminal() {
+            println!(
+                "Welcome to CliVoice. Let's connect your coding agents and set up your voice."
+            );
+        }
+    }
+    let languages = match known.or_else(|| saved.clone()) {
+        Some(languages) => languages,
         None => ask_languages()?,
     };
+    if saved.as_deref() != Some(&languages) {
+        write_settings(&language_file, saved.as_deref(), &languages)?;
+    }
     let program = copy_program(folder)?;
     println!("CliVoice is in {}\n", program.parent().unwrap().display());
 
@@ -37,9 +60,15 @@ pub fn install(folder: Option<&str>) -> Result<()> {
     );
 
     let mut agents = 0;
+    let mut failures = 0;
+    let mut report = |name, command, result| {
+        agents += 1;
+        if !report(name, command, result) {
+            failures += 1;
+        }
+    };
     let voices = talk::voices_skill(&program)?;
     if let Some(claude) = find_program("claude") {
-        agents += 1;
         report(
             "Claude Code",
             "/talk, /voices or /log",
@@ -54,7 +83,6 @@ pub fn install(folder: Option<&str>) -> Result<()> {
         );
     }
     if let Some(codex) = find_program("codex") {
-        agents += 1;
         report(
             "Codex",
             "$talk, $voices or $log",
@@ -86,7 +114,6 @@ pub fn install(folder: Option<&str>) -> Result<()> {
         );
     }
     if find_program("gemini").is_some() {
-        agents += 1;
         report(
             "Gemini CLI",
             "/talk, /voices or /log",
@@ -95,13 +122,12 @@ pub fn install(folder: Option<&str>) -> Result<()> {
                 register_json(
                     &folder.join("settings.json"),
                     &["mcpServers"],
-                    stdio_entry(&program, &languages),
+                    stdio_entry(&program, &languages)?,
                 )
             })(),
         );
     }
     if find_program("qwen").is_some() {
-        agents += 1;
         report(
             "Qwen Code",
             "/talk, /voices or /log",
@@ -110,23 +136,22 @@ pub fn install(folder: Option<&str>) -> Result<()> {
                 register_json(
                     &folder.join("settings.json"),
                     &["mcpServers"],
-                    stdio_entry(&program, &languages),
+                    stdio_entry(&program, &languages)?,
                 )
             })(),
         );
     }
     if has_antigravity() {
-        agents += 1;
         report(
             "Antigravity",
             "/talk, /voices or /log",
             (|| {
-                let folder = home_dir()?.join(".gemini/config");
+                let folder = settings_folder("CLIVOICE_ANTIGRAVITY_CONFIG", ".gemini/config")?;
                 // It waits three minutes for a tool, which is long enough.
                 let status = register_json(
                     &folder.join("mcp_config.json"),
                     &["mcpServers"],
-                    stdio_entry(&program, &languages),
+                    stdio_entry(&program, &languages)?,
                 )?;
                 add_skill(&folder, "skills/talk/SKILL.md", talk::SKILL)?;
                 add_skill(&folder, "skills/voices/SKILL.md", &voices)?;
@@ -136,7 +161,6 @@ pub fn install(folder: Option<&str>) -> Result<()> {
         );
     }
     if find_program("copilot").is_some() {
-        agents += 1;
         report(
             "GitHub Copilot CLI",
             "/talk, /voices or /log",
@@ -151,7 +175,6 @@ pub fn install(folder: Option<&str>) -> Result<()> {
         );
     }
     if let Some(opencode) = find_program("opencode").or_else(|| find_program("opencode-cli")) {
-        agents += 1;
         report(
             "OpenCode",
             "/talk, /voices or /log",
@@ -164,6 +187,11 @@ pub fn install(folder: Option<&str>) -> Result<()> {
         );
     }
     let status = Command::new(&program).arg("status").output()?;
+    ensure!(
+        status.status.success(),
+        "CliVoice could not check setup: {}",
+        String::from_utf8_lossy(&status.stderr)
+    );
     let status = String::from_utf8_lossy(&status.stdout);
     println!();
     match status
@@ -171,20 +199,71 @@ pub fn install(folder: Option<&str>) -> Result<()> {
         .filter(|line| line.contains("NOT READY"))
         .collect::<Vec<_>>()[..]
     {
-        [] => println!("Your microphone and speaker are ready."),
+        [] => println!("Voice device and model checks passed."),
         ref problems => println!("Before you talk:\n{}", problems.join("\n")),
     }
+    ensure!(
+        failures == 0,
+        "CliVoice registration failed for {failures} of {agents} detected agents"
+    );
+    let has_voice = status
+        .lines()
+        .any(|line| line.starts_with("Voice print: valid"));
+    if offer_welcome
+        && stdin().is_terminal()
+        && let Err(error) = finish_voice_welcome(&program, &welcome, has_voice)
+    {
+        eprintln!("Voice setup could not finish: {error:#}. CliVoice is installed.");
+    }
+    Ok(())
+}
+
+fn finish_voice_welcome(program: &Path, welcome: &Path, has_voice: bool) -> Result<()> {
+    if !has_voice {
+        println!(
+            "\nLearn your voice so CliVoice can filter other voices and hear you over loudspeakers."
+        );
+        println!("The 25-second recording is discarded and only a voice print stays on this PC.");
+        print!("Learn your voice now? [y/N] ");
+        std::io::stdout().flush()?;
+        let mut answer = String::new();
+        if stdin().read_line(&mut answer)? == 0 {
+            return Ok(());
+        }
+        if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+            let result = Command::new(program).arg("learn").status()?;
+            if !result.success() {
+                println!(
+                    "CliVoice is installed. To try voice learning again, run \"{}\" learn.",
+                    program.display()
+                );
+                return Ok(());
+            }
+        } else {
+            println!(
+                "You can learn your voice later with \"{}\" learn.",
+                program.display()
+            );
+        }
+    }
+    write_settings(welcome, Some("pending"), "complete")?;
     println!(
-        "If other people talk near you, you can teach CliVoice your voice with \"{}\" learn.",
+        "Choose the voice you hear from the floating window or with \"{}\" voices.",
         program.display()
     );
     Ok(())
 }
 
-fn report(what: &str, command: &str, result: Result<&str>) {
+fn report(what: &str, command: &str, result: Result<&str>) -> bool {
     match result {
-        Ok(done) => println!("{what}: {done}. Open a new session and enter {command}."),
-        Err(error) => println!("{what}: FAILED. {error:#}"),
+        Ok(done) => {
+            println!("{what}: {done}. Open a new session and enter {command}.");
+            true
+        }
+        Err(error) => {
+            println!("{what}: FAILED. {error:#}");
+            false
+        }
     }
 }
 
@@ -206,9 +285,25 @@ fn codex_settings() -> Option<String> {
 
 /// The languages given the last time, so as not to ask again.
 fn known_languages() -> Option<String> {
-    let entry = claude_entry()?;
-    let languages = entry.pointer("/env/CLIVOICE_LANGUAGES")?.as_str()?;
-    Some(languages.to_owned())
+    claude_entry()
+        .and_then(|entry| {
+            entry
+                .pointer("/env/CLIVOICE_LANGUAGES")?
+                .as_str()
+                .map(str::to_owned)
+        })
+        .or_else(|| {
+            let config = codex_settings()?;
+            let document = toml_edit::Document::parse(config.as_str()).ok()?;
+            document
+                .as_item()
+                .get("mcp_servers")?
+                .get("clivoice")?
+                .get("env")?
+                .get("CLIVOICE_LANGUAGES")?
+                .as_str()
+                .map(str::to_owned)
+        })
 }
 
 /// The programs that Claude Code and Codex start now.
@@ -308,18 +403,55 @@ fn copy_program(folder: Option<&str>) -> Result<PathBuf> {
         .with_context(|| format!("Could not create {}", models.display()))?;
     let program = folder.join(format!("clivoice{}", env::consts::EXE_SUFFIX));
     if program != current {
-        // A running program cannot be overwritten on Windows, but it can be
-        // renamed, and removed the next time.
-        let old = folder.join(format!("clivoice-previous{}", env::consts::EXE_SUFFIX));
-        let _ = fs::remove_file(&old);
-        if program.exists() {
-            fs::rename(&program, &old).context("The old version could not be replaced")?;
-        }
-        fs::copy(&current, &program)
-            .with_context(|| format!("Could not write {}", program.display()))?;
-        let _ = fs::remove_file(&old);
+        replace_program(&current, &program)?;
     }
     Ok(program)
+}
+
+fn replace_program(source: &Path, program: &Path) -> Result<()> {
+    let staged = program.with_extension(format!("{}.staged", std::process::id()));
+    let old = program.with_file_name(format!(
+        "clivoice-previous-{}{}",
+        std::process::id(),
+        env::consts::EXE_SUFFIX
+    ));
+    let result = (|| -> Result<()> {
+        let mut input = fs::File::open(source)?;
+        let metadata = input.metadata()?;
+        let mut output = fs::File::options()
+            .write(true)
+            .create_new(true)
+            .open(&staged)?;
+        ensure!(
+            std::io::copy(&mut input, &mut output)? == metadata.len(),
+            "The source executable changed during the update"
+        );
+        output.set_permissions(metadata.permissions())?;
+        output.sync_all()?;
+        drop(output);
+        if let Err(error) = fs::rename(&staged, program) {
+            if !cfg!(windows) || !program.is_file() {
+                return Err(error.into());
+            }
+            // Windows can rename a running image even when it cannot replace it.
+            fs::rename(program, &old).context("The running version could not be moved aside")?;
+            if let Err(error) = fs::rename(&staged, program) {
+                fs::rename(&old, program).with_context(|| {
+                    format!(
+                        "Update failed ({error}); restore the previous executable from {}",
+                        old.display()
+                    )
+                })?;
+                return Err(error.into());
+            }
+            let _ = fs::remove_file(&old);
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&staged);
+    }
+    result.with_context(|| format!("Could not update {}", program.display()))
 }
 
 /// Find a command the way a terminal does.
@@ -351,7 +483,8 @@ fn has_antigravity() -> bool {
     };
     find_program("agy").is_some()
         || program.is_some_and(|program| program.is_file())
-        || home_dir().is_ok_and(|home| home.join(".gemini/config").is_dir())
+        || settings_folder("CLIVOICE_ANTIGRAVITY_CONFIG", ".gemini/config")
+            .is_ok_and(|folder| folder.is_dir())
 }
 
 fn connect_claude(claude: &Path, program: &Path, languages: &str) -> Result<&'static str> {
@@ -406,8 +539,8 @@ fn connect(agent: &Path, variable: &str, program: &Path, languages: &str) -> Res
         command.args(["--scope", "user"]);
     }
     command.arg("clivoice");
-    if !languages.is_empty() {
-        command.args([variable, &format!("CLIVOICE_LANGUAGES={languages}")]);
+    for (key, value) in agent_environment(languages)? {
+        command.args([variable, &format!("{key}={value}")]);
     }
     run(command.arg("--").arg(program))?;
     Ok("connected")
@@ -416,45 +549,36 @@ fn connect(agent: &Path, variable: &str, program: &Path, languages: &str) -> Res
 fn connect_codex(codex: &Path, program: &Path, languages: &str) -> Result<&'static str> {
     let mut done = connect(codex, "--env", program, languages)?;
     let path = settings_folder("CODEX_HOME", ".codex")?.join("config.toml");
-    let mut config =
+    let original =
         fs::read_to_string(&path).with_context(|| format!("Could not read {}", path.display()))?;
+    toml_edit::Document::parse(original.as_str())
+        .with_context(|| format!("Could not parse {}", path.display()))?;
+    let mut config = original.clone();
     if let Some((line, command)) = codex_command(&config)
         && is_gone(Path::new(&command))
     {
         let path_text = serde_json::to_string(models::utf8(program)?)?;
-        config.replace_range(line, &format!("command = {path_text}"));
-        write_file(&path, &config)?;
+        config.replace_range(line, &path_text);
         done = "connected again";
     }
     if let Some(longer) = with_timeout(&config) {
-        write_file(&path, &longer)?;
+        config = longer;
+    }
+    if config != original {
+        write_settings(&path, Some(&original), &config)?;
     }
     Ok(done)
 }
 
 /// Where Codex's settings name the program, and its path.
 fn codex_command(config: &str) -> Option<(std::ops::Range<usize>, String)> {
-    let mut is_ours = false;
-    let mut start = 0;
-    for line in config.split_inclusive('\n') {
-        let text = line.trim_end();
-        if text.trim_start().starts_with('[') {
-            let header = text.split('#').next()?.trim().replace(['"', '\''], "");
-            is_ours = header == "[mcp_servers.clivoice]";
-        } else if is_ours
-            && let Some((key, value)) = text.split_once('=')
-            && key.trim() == "command"
-        {
-            let value = value.trim();
-            let path = match value.strip_prefix('\'') {
-                Some(plain) => plain.strip_suffix('\'')?.to_owned(),
-                None => serde_json::from_str(value).ok()?,
-            };
-            return Some((start..start + text.len(), path));
-        }
-        start += line.len();
-    }
-    None
+    let document = toml_edit::Document::parse(config).ok()?;
+    let command = document
+        .as_item()
+        .get("mcp_servers")?
+        .get("clivoice")?
+        .get("command")?;
+    Some((command.span()?, command.as_str()?.to_owned()))
 }
 
 /// `None` if there is nothing to change.
@@ -511,12 +635,26 @@ fn add_command(path: &Path, content: &str, owner: &str) -> Result<()> {
     write_file(path, content)
 }
 
-fn stdio_entry(program: &Path, languages: &str) -> Value {
-    let mut entry = json!({ "command": program, "args": [] });
+fn agent_environment(languages: &str) -> Result<std::collections::BTreeMap<&'static str, String>> {
+    let mut environment = std::collections::BTreeMap::new();
     if !languages.is_empty() {
-        entry["env"] = json!({ "CLIVOICE_LANGUAGES": languages });
+        environment.insert("CLIVOICE_LANGUAGES", languages.to_owned());
     }
-    entry
+    for key in ["CLIVOICE_MODELS", "CLIVOICE_DATA_DIR"] {
+        if let Some(path) = env::var_os(key).filter(|path| !path.is_empty()) {
+            environment.insert(key, models::utf8(&std::path::absolute(path)?)?.to_owned());
+        }
+    }
+    Ok(environment)
+}
+
+fn stdio_entry(program: &Path, languages: &str) -> Result<Value> {
+    let mut entry = json!({ "command": program, "args": [] });
+    let environment = agent_environment(languages)?;
+    if !environment.is_empty() {
+        entry["env"] = json!(environment);
+    }
+    Ok(entry)
 }
 
 fn connect_opencode(
@@ -541,8 +679,9 @@ fn connect_opencode(
         "Could not identify a supported OpenCode version (1 or 2)"
     );
     let mut entry = json!({ "type": "local", "command": [program] });
-    if !languages.is_empty() {
-        entry["environment"] = json!({ "CLIVOICE_LANGUAGES": languages });
+    let environment = agent_environment(languages)?;
+    if !environment.is_empty() {
+        entry["environment"] = json!(environment);
     }
     let keys: &[&str] = if major == Some(1) {
         entry["timeout"] = json!(130_000);
@@ -580,12 +719,13 @@ fn connect_opencode(
 }
 
 fn register_json(path: &Path, keys: &[&str], entry: Value) -> Result<&'static str> {
-    let mut config = read_mcp_settings(path)?;
+    let (mut config, source) = read_mcp_settings(path)?;
     if !insert_server(&mut config, keys, entry)? {
         return Ok("already connected");
     }
-    write_file(
+    write_settings(
         path,
+        source.as_deref(),
         &format!("{}\n", serde_json::to_string_pretty(&config)?),
     )?;
     Ok("connected")
@@ -593,11 +733,13 @@ fn register_json(path: &Path, keys: &[&str], entry: Value) -> Result<&'static st
 
 fn register_copilot(folder: &Path, program: &Path, languages: &str) -> Result<&'static str> {
     let path = folder.join("mcp-config.json");
-    let mut config = read_mcp_settings(&path)?;
-    let mut entry = stdio_entry(program, languages);
+    let (mut config, source) = read_mcp_settings(&path)?;
+    let mut entry = stdio_entry(program, languages)?;
     entry["type"] = json!("local");
     entry["tools"] = json!(["listen", "speak", "voice_status", "voice_hook", "voice_log"]);
     entry["timeout"] = json!(130_000);
+    let registered = insert_server(&mut config, &["mcpServers"], entry.clone())?;
+    let mut updated = false;
     if let Some(existing) = config.pointer_mut("/mcpServers/clivoice") {
         // Upgrade the allowlist installed by earlier builds. Other tool
         // selections and registrations may belong to the user.
@@ -605,33 +747,39 @@ fn register_copilot(folder: &Path, program: &Path, languages: &str) -> Result<&'
             && existing["tools"] == json!(["listen", "speak", "voice_status", "voice_hook"])
         {
             existing["tools"] = entry["tools"].clone();
-            write_file(
-                &path,
-                &format!("{}\n", serde_json::to_string_pretty(&config)?),
-            )?;
+            updated = true;
         }
+    }
+    if !registered && !updated {
         return Ok("already connected");
     }
-    insert_server(&mut config, &["mcpServers"], entry)?;
-    write_file(
+    write_settings(
         &path,
+        source.as_deref(),
         &format!("{}\n", serde_json::to_string_pretty(&config)?),
     )?;
-    Ok("connected")
+    Ok(if registered {
+        "connected"
+    } else {
+        "already connected"
+    })
 }
 
-fn read_mcp_settings(path: &Path) -> Result<Value> {
-    match read_file(path)? {
-        Some(source) => {
-            serde_json::from_str(source.trim_start_matches('\u{feff}')).with_context(|| {
-                format!(
-                    "Could not read {} as JSON. Add CliVoice with your agent's MCP settings",
-                    path.display()
-                )
-            })
-        }
-        None => Ok(json!({})),
-    }
+fn read_mcp_settings(path: &Path) -> Result<(Value, Option<String>)> {
+    let source = read_file(path)?;
+    let value = match source
+        .as_deref()
+        .map(|source| source.trim_start_matches('\u{feff}').trim())
+    {
+        Some(source) if !source.is_empty() => serde_json::from_str(source).with_context(|| {
+            format!(
+                "Could not read {} as JSON. Add CliVoice with your agent's MCP settings",
+                path.display()
+            )
+        })?,
+        _ => json!({}),
+    };
+    Ok((value, source))
 }
 
 fn insert_server(config: &mut Value, keys: &[&str], entry: Value) -> Result<bool> {
@@ -669,6 +817,10 @@ fn read_file(path: &Path) -> Result<Option<String>> {
 }
 
 fn write_file(path: &Path, content: &str) -> Result<()> {
+    write_settings(path, read_file(path)?.as_deref(), content)
+}
+
+fn write_settings(path: &Path, expected: Option<&str>, content: &str) -> Result<()> {
     let result = (|| -> std::io::Result<()> {
         fs::create_dir_all(path.parent().unwrap())?;
         let temp = path.with_extension(format!("clivoice-{}.tmp", std::process::id()));
@@ -680,9 +832,23 @@ fn write_file(path: &Path, content: &str) -> Result<()> {
             options.mode(0o600);
         }
         let mut file = options.open(&temp)?;
-        let written = file.write_all(content.as_bytes());
+        let written = file
+            .write_all(content.as_bytes())
+            .and_then(|()| file.sync_all());
         drop(file);
-        let result = written.and_then(|()| fs::rename(&temp, path));
+        let result = written.and_then(|()| {
+            let current = match fs::read_to_string(path) {
+                Ok(content) => Some(content),
+                Err(error) if error.kind() == ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
+            if expected != current.as_deref() {
+                return Err(std::io::Error::other(
+                    "The file changed during setup. Rerun CliVoice to preserve the newer settings",
+                ));
+            }
+            fs::rename(&temp, path)
+        });
         if result.is_err() {
             let _ = fs::remove_file(&temp);
         }
@@ -728,12 +894,13 @@ mod tests {
             "/gone/clivoice"
         };
         let config = format!(
-            "[mcp_servers.other]\ncommand = 'x'\n[mcp_servers.\"clivoice\"]\nenv = {{}}\ncommand = {}\r\n[z]\n",
+            "[mcp_servers.other]\ncommand = 'x'\n[mcp_servers.\"clivoice\"]\nenv = {{}}\ncommand = {} # keep this comment\r\n[z]\n",
             json!(gone)
         );
         let (line, command) = codex_command(&config).unwrap();
         assert_eq!(command, gone);
-        assert!(config[line].starts_with("command = ") && is_gone(Path::new(&command)));
+        assert_eq!(config[line], json!(gone).to_string());
+        assert!(is_gone(Path::new(&command)));
         assert_eq!(codex_command("[mcp_servers.other]\ncommand = 'x'\n"), None);
 
         let mut config = json!({"mcpServers": {"clivoice": {"command": gone, "env": {"A": "1"}}}});

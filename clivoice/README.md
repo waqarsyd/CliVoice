@@ -20,7 +20,7 @@ Double-click the program, or run:
 clivoice install
 ```
 
-It asks which languages you speak the first time (names such as `English, Hindi` are fine), copies itself to your user data folder when needed, and downloads the speech models once (about 1.2 GB). It connects supported CLIs on your PATH and prints the command to use in a new session. Rerun it after installing another CLI. Existing MCP entries and unrelated talk commands are kept, but if the program has been moved, they are pointed to where it is now. If Codex has no CliVoice tool timeout, the installer adds one for the longer listens. `clivoice install FOLDER` puts the program somewhere else. `clivoice status` checks that the audio devices and models are ready.
+It asks which languages you speak the first time (names such as `English, Hindi` are fine), copies itself to your user data folder when needed, and downloads about 1.2 GB of models. It verifies downloaded models on later setup runs and repairs files that fail verification. If an optional voice model cannot be installed, setup reports which feature is unavailable and the app can use the system voice. See the [model notices](../docs/Model_Notices.md). The installer connects the supported CLIs it finds, repairs stale executable paths, preserves existing options, and returns a failure status if agent registration fails. `clivoice install FOLDER` sets the installation folder. Run `clivoice status` to check devices and models.
 
 | Agent | Start talking | Enable development logging |
 |---|---|---|
@@ -29,7 +29,7 @@ It asks which languages you speak the first time (names such as `English, Hindi`
 | Gemini CLI and Qwen Code | `/talk` once the CliVoice MCP prompts are discovered | `/log` |
 | Antigravity (terminal and desktop), GitHub Copilot CLI and OpenCode | `/talk` | `/log` |
 
-During a voice conversation you can say "log" to start recording text diagnostics in the current voice server. CliVoice returns the file path. The floating window shows **Log on** or **Log off**. Ask the agent to turn CliVoice logging off when you are done. `CLIVOICE_LOG` can still enable logging automatically in each new server process.
+During a voice conversation you can say "log" to save text diagnostics in the current voice server. CliVoice returns the file path. The window shows **Log on** or **Log off**, including inside its voice picker. `CLIVOICE_LOG` can enable logging automatically in each new server process. The **×** button ends capture even when the agent is busy. Voice status reports the conversation and microphone stream separately.
 
 If OpenCode uses commented JSON or both global configuration files, the installer adds the talk command and asks you to register the server through OpenCode's MCP settings.
 
@@ -50,14 +50,19 @@ Copy `agents/claude-code/talk` and `agents/log` into `~/.claude/skills/`. In a n
 - **The microphone is open during the whole conversation,** also while the agent works. It closes when you say goodbye, when you press Esc while the agent is waiting for you, when nobody has spoken for about three minutes, or two minutes after the agent last used a tool.
 - **With headphones or a headset you can interrupt** by speaking. With loudspeakers you can do so once it has learned your voice (see below), but your first word may be misheard, and this has only been tested by simulation. Before that, the microphone is ignored while the agent speaks; press Esc instead.
 - What you say during work reaches the agent between its steps, so it can take several seconds before it reacts.
+- Ask how the work is going in your own words. The agent uses the meaning of your question to answer with its latest result and what is still in progress. The talk instructions also ask the agent to say meaningful milestones, findings and blockers aloud as they happen.
+- During a long stretch of continuous speech, CliVoice can send a marked partial transcript while it waits for a pause. The agent gets the complete turn when you finish speaking.
+- The floating window’s X ends the voice session, stops listening and speaking, and releases the audio models. Use the talk command again when you want to reopen it. The connected agent remains available for a new conversation.
 
 ### If other people talk near you
+
+First-time interactive setup offers voice learning after the speech models are ready. Choose **Yes** and press Enter when you are ready to speak. You can skip it and choose the reply voice from the floating window, or run voice learning later. Unattended installs skip the recording prompt.
 
 ```
 clivoice learn
 ```
 
-This shows some text to read aloud and records you once, for 25 seconds. From the next conversation on, only your voice counts: other people are ignored, and do not interrupt the agent. It keeps a voice print, which is a list of numbers in `my-voice.txt` next to the models. The recording is thrown away, and nothing leaves your computer. `clivoice forget` deletes the voice print, and then everyone is heard again. If it ignores you, run `learn` again with the microphone you normally use. It is a filter, not a lock: do not rely on it for security.
+From a terminal, press Enter to start the 25-second recording. CliVoice discards the audio and saves a numeric voice print in the user data directory. It also recognizes a print saved next to the models by older versions. The filter applies from the next conversation and can miss your voice or admit background speech. `clivoice forget` removes the print from both locations.
 
 ### Other agents
 
@@ -70,11 +75,12 @@ These are environment variables:
 - `CLIVOICE_LANGUAGES`: the languages you speak, such as `en,hi`. Text in the script of any other language is then taken for background noise and ignored. By default any language is accepted.
 - `CLIVOICE_HEADPHONES`: `1` if you use headphones, `0` if you use loudspeakers. Only needed if your device describes itself wrongly.
 - `CLIVOICE_WORDS` replaces the default spelling hints `CLI Voice,Codex` with a list such as `Kubernetes,FastAPI,Asha`. An empty list disables hints.
-- `CLIVOICE_MICROPHONE`: part of the name of the microphone to use, such as `Webcam`, instead of the default one. Bluetooth earbuds sound like a telephone while their own microphone is open. With another microphone they keep their full quality.
+- `CLIVOICE_MICROPHONE`: an exact or unique partial input name, such as `Webcam`. If that device is unavailable or the name is ambiguous, CliVoice reports the problem and keeps capture closed. Using a separate microphone can keep Bluetooth earbuds in high-quality playback mode.
 - `CLIVOICE_INPUT`: set to `verbatim` to keep hesitations and repeated words.
 - `CLIVOICE_LOG`: a folder for a log of what was heard, ignored and said, with times. Setting it enables logging when the server starts. If the variable is unset, `/log` or `$log` starts logging in the `logs` folder of the installation. The log stays on your computer and holds your words as text.
 - `CLIVOICE_OVERLAY`: set to `0` to hide the floating voice window. It opens with the microphone during a conversation and closes when the microphone closes.
 - `CLIVOICE_MODELS`: another folder for the speech models.
+- `CLIVOICE_DATA_DIR`: use a separate directory for voice settings and session locks. Useful for isolated testing.
 
 `clivoice listen` and `clivoice speak "Hello"` try the microphone and speakers without an agent.
 
@@ -87,17 +93,19 @@ Needs [Rust](https://rustup.rs) 1.91 or later and a C++ compiler.
 - **macOS:** the Xcode command line tools. The terminal app needs microphone permission.
 
 ```
-cargo build --release
+cargo build --locked --release
 ```
 
-The program is `target/release/clivoice`. Only Windows has been built and run so far, and the code for the others only checked by the compiler; see `AGENTS.md` for what has been tested.
+The executable is `target/release/clivoice.exe` on Windows and `target/release/clivoice` on macOS and Linux. Run it with `install` after building. The Windows packaging script builds a remapped binary and writes a ZIP plus a SHA-256 checksum. Specify a local code-signing certificate and timestamp server for a signed package. [Windows packaging script](scripts/package-windows.ps1)
+
+The CI workflow runs a locked release build, tests, and Clippy on Windows, Ubuntu, and macOS. See [AGENTS.md](../AGENTS.md) for the platform and client checks that have actually run.
 
 ## Test
 
 ```
-cargo test
+cargo test --locked --release
 ```
 
-Six tests need the downloaded models or a speaker: `cargo test --release -- --ignored`. One of them also needs recordings of three people: put the WAV files from the [sherpa-onnx speaker model release](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) in a folder, and name it in `CLIVOICE_TEST_VOICES`. Set `CLIVOICE_MODELS` if they are not in your user data folder.
+The model and device tests are ignored by default. To run the model tests, use `cargo test --locked --release speech::tests -- --ignored` with `CLIVOICE_MODELS` pointing to the downloaded files. Set `CLIVOICE_FAKE_MICROPHONE` to a silent WAV and run `cargo test --locked --release capture_stays_closed -- --ignored` to verify capture, preview, mute and window stop together. The separate speaker identification test needs the WAV fixtures under `CLIVOICE_TEST_VOICES`. [Sherpa ONNX fixture release](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models)
 
 To test whole conversations without recording anyone, set `CLIVOICE_FAKE_MICROPHONE` to a WAV file. It is heard once, from the moment the microphone would have opened, and then silence. Leave quiet at the start for the greeting. Nothing is played aloud then. `CLIVOICE_FAKE_ECHO=0.3`, with `CLIVOICE_HEADPHONES=0`, lets it also hear the agent, as over loudspeakers. `clivoice learn` then reads that file too, and keeps the voice print next to it instead of replacing yours.

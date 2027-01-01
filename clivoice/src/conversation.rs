@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     audio::{self, Chime, Microphone},
     log::log,
-    overlay::{Activity, Shown},
+    overlay::{Activity, PreviewStatus, Shown},
     speech::Voice,
     transcribe::Transcriber,
     turn::{self, SpeechDetector, Step, Turns},
@@ -29,6 +29,7 @@ use crate::{
 /// The microphone closes if the agent shows no sign of life for this long, in
 /// case the conversation ended without it saying so.
 const SIGN_OF_LIFE: Duration = Duration::from_secs(120);
+const NO_VOICE: Duration = Duration::from_secs(180);
 /// The longest that one call may wait. Claude Code moves calls of two minutes
 /// to the background.
 const LONGEST_CALL: Duration = Duration::from_secs(110);
@@ -56,6 +57,7 @@ const STALL: Duration = Duration::from_millis(500);
 const GOT_IT: Duration = Duration::from_secs(5);
 /// How often to look for changes that are not signalled.
 const TICK: Duration = Duration::from_millis(100);
+const WINDOW_ENDED: &str = "[Voice conversation ended from the floating window. When the user explicitly starts a new conversation, call listen with start set to true.]";
 
 #[derive(Default)]
 struct State {
@@ -66,37 +68,89 @@ struct State {
     /// What the user did not hear because they interrupted.
     unsaid: String,
     speech_error: Option<String>,
+    preview: Option<u8>,
+    previewing: Option<CancellationToken>,
+    preview_error: bool,
 
     /// Whether the listening thread is running.
     is_open: bool,
     mute_requested: bool,
-    muted: bool,
+    capture: CaptureState,
     /// Whether the microphone and recognition models are ready for audio.
     is_ready: bool,
     /// When the agent last showed that the conversation goes on. `None` once it
     /// has ended.
     sign_of_life: Option<Instant>,
+    last_voice: Option<Instant>,
     /// Whether the agent is waiting for the user to say something.
     is_waiting: bool,
     /// The number of the last `listen`. Only that one gets what the user says.
     listener: u64,
+    session: u64,
+    /// A window close requires a new conversation explicitly started by the user.
+    window_closed: bool,
     /// When the agent was told something that it has not reacted to yet.
     told: Option<Instant>,
     is_user_speaking: bool,
     /// What the user has said that the agent has not been told yet.
     heard: Vec<String>,
+    /// The latest unfinished transcript, available to `listen` only.
+    partial: Option<String>,
+    first_transcript_ready: Option<Instant>,
     /// The loudest sound since the agent began to wait, in decibels.
     loudest: Option<f32>,
     input_level: u8,
     microphone_error: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum CaptureState {
+    #[default]
+    Closed,
+    Opening,
+    Open,
+    Muting,
+    Muted,
+    Closing,
+    Unavailable,
+    PreviewPaused,
+}
+
+impl CaptureState {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Closed => "The microphone is closed now.",
+            Self::Opening => "The microphone is opening.",
+            Self::Open => "The microphone is open now.",
+            Self::Muting => "The microphone is muting.",
+            Self::Muted => "The microphone is muted. The input stream is closed.",
+            Self::Closing => "The microphone is closing.",
+            Self::Unavailable => "The microphone is unavailable. The input stream is closed.",
+            Self::PreviewPaused => "The microphone is paused while a voice preview plays.",
+        }
+    }
+
+    pub(crate) fn from_byte(value: u8) -> Self {
+        match value {
+            1 => Self::Opening,
+            2 => Self::Open,
+            3 => Self::Muting,
+            4 => Self::Muted,
+            5 => Self::Closing,
+            6 => Self::Unavailable,
+            7 => Self::PreviewPaused,
+            _ => Self::Closed,
+        }
+    }
+}
+
 impl State {
     fn activity(&self) -> Option<Activity> {
-        if !self.is_open {
+        if !self.is_open || self.window_closed {
             return None;
         }
-        Some(if self.muted {
+        Some(if self.capture == CaptureState::Muted {
             Activity::Muted
         } else if self.is_user_speaking {
             Activity::Hearing
@@ -124,6 +178,26 @@ impl State {
         }
     }
 
+    fn session_alive(&self) -> bool {
+        self.sign_of_life
+            .is_some_and(|last| last.elapsed() < SIGN_OF_LIFE)
+            && (self.is_user_speaking
+                || self.is_speaking()
+                || self.last_voice.is_none_or(|last| last.elapsed() < NO_VOICE))
+    }
+
+    fn close_capture(&mut self) {
+        self.sign_of_life = None;
+        self.partial = None;
+        self.preview = None;
+        if let Some(preview) = &self.previewing {
+            preview.cancel();
+        }
+        if self.is_open {
+            self.capture = CaptureState::Closing;
+        }
+    }
+
     fn is_speaking(&self) -> bool {
         self.saying.is_some() || !self.speech.is_empty()
     }
@@ -146,7 +220,14 @@ impl State {
     fn tell_agent(&mut self, through: &str) -> Option<String> {
         let text = self.take_heard();
         if let Some(text) = &text {
-            log!("TOLD AGENT", "through {through}: \"{text}\"");
+            let latency = self
+                .first_transcript_ready
+                .take()
+                .map_or(0., |ready| ready.elapsed().as_secs_f64() * 1000.);
+            log!(
+                "TOLD AGENT",
+                "through {through}, ready for {latency:.0} ms: \"{text}\""
+            );
             self.told = Some(Instant::now());
         }
         text
@@ -187,10 +268,41 @@ pub struct Conversation {
 }
 
 impl Conversation {
+    pub(crate) fn request_preview(&self, id: Option<u8>) {
+        let mut state = self.state();
+        if state.session_alive() {
+            state.preview = id;
+            state.preview_error = false;
+            if let Some(preview) = &state.previewing {
+                preview.cancel();
+            }
+            self.changed.notify_all();
+        }
+    }
+
+    pub(crate) fn end_from_window(&self, session: u64) {
+        let mut state = self.state();
+        if state.session != session || !state.is_open || state.window_closed {
+            return;
+        }
+        state.window_closed = true;
+        state.close_capture();
+        state.interrupt();
+        state.heard.clear();
+        state.first_transcript_ready = None;
+        state.unsaid.clear();
+        self.changed.notify_all();
+    }
+
     pub(crate) fn request_mute(&self, muted: bool) {
         let mut state = self.state();
-        if state.is_open {
+        if state.is_open && state.session_alive() && state.mute_requested != muted {
             state.mute_requested = muted;
+            state.capture = if muted {
+                CaptureState::Muting
+            } else {
+                CaptureState::Opening
+            };
             self.changed.notify_all();
         }
     }
@@ -244,6 +356,9 @@ impl Conversation {
         }
         audio::describe_output()?;
         let mut state = self.state();
+        if state.window_closed {
+            bail!(WINDOW_ENDED);
+        }
         if let Some(error) = state.speech_error.take() {
             bail!("Speech is not working: {error}");
         }
@@ -267,15 +382,19 @@ impl Conversation {
         }
     }
 
-    /// Whether the microphone is open.
-    pub fn is_open(&self) -> bool {
-        self.state().is_open
+    pub(crate) fn capture_status(&self) -> (bool, CaptureState) {
+        let state = self.state();
+        (state.is_open && state.session_alive(), state.capture)
     }
 
     /// The next change to show in the floating window. An outer `None` means
     /// that the server has shut down. An inner `None` means the mic is closed.
-    pub(crate) fn next_shown(&self, previous: Option<Shown>) -> Option<Option<Shown>> {
+    pub(crate) fn next_shown(
+        &self,
+        previous: Option<(u64, Shown)>,
+    ) -> Option<Option<(u64, Shown)>> {
         let mut state = self.state();
+        let heartbeat = Instant::now() + Duration::from_millis(500);
         while !self.shutdown.is_cancelled() {
             let shown = state.activity().map(|activity| {
                 let output = if state.saying.is_some() {
@@ -288,13 +407,24 @@ impl Conversation {
                 } else {
                     0
                 };
-                Shown {
+                let shown = Shown {
                     activity,
                     level: output.max(input),
                     log: crate::log::enabled(),
-                }
+                    capture: state.capture,
+                    preview: if state.preview.is_some() {
+                        PreviewStatus::Queued
+                    } else if state.previewing.is_some() {
+                        PreviewStatus::Playing
+                    } else if state.preview_error {
+                        PreviewStatus::Unavailable
+                    } else {
+                        PreviewStatus::Idle
+                    },
+                };
+                (state.session, shown)
             });
-            if shown != previous {
+            if shown != previous || shown.is_some() && Instant::now() >= heartbeat {
                 return Some(shown);
             }
             state = self
@@ -313,21 +443,38 @@ impl Conversation {
         length: Duration,
         cancel: &CancellationToken,
     ) -> Result<std::result::Result<String, f32>> {
-        if self.is_open() {
+        let mut state = self.state();
+        if state.window_closed {
+            bail!(WINDOW_ENDED);
+        }
+        if state.is_open {
             bail!("The microphone is already open for a conversation. Leave out `seconds`");
         }
-        let mut microphone = Microphone::open(cancel)?;
-        let transcriber = self.transcriber()?;
-        self.finish_speaking()?;
-        microphone.next(cancel)?;
-        let _chime = Chime::Listening.play();
-        microphone.clear();
-        let wanted = length.as_secs() as usize * audio::SAMPLE_RATE as usize;
-        let mut samples = Vec::with_capacity(wanted);
-        while samples.len() < wanted {
-            samples.extend(microphone.next(cancel)?);
-        }
-        drop(microphone);
+        let _capture = audio::claim_input()?;
+        state.capture = CaptureState::Opening;
+        drop(state);
+        let recording = (|| -> Result<_> {
+            let transcriber = self.transcriber()?;
+            self.finish_speaking()?;
+            let mut microphone = Microphone::open(cancel)?;
+            self.state().capture = CaptureState::Open;
+            microphone.next(cancel)?;
+            let _chime = Chime::Listening.play();
+            microphone.clear();
+            let wanted = length.as_secs() as usize * audio::SAMPLE_RATE as usize;
+            let mut samples = Vec::with_capacity(wanted);
+            while samples.len() < wanted {
+                samples.extend(microphone.next(cancel)?);
+            }
+            Ok((samples, transcriber))
+        })();
+        self.state().capture = if recording.is_err() && !cancel.is_cancelled() {
+            CaptureState::Unavailable
+        } else {
+            CaptureState::Closed
+        };
+        drop(_capture);
+        let (samples, transcriber) = recording?;
         let texts: Vec<_> = turn::pieces(&samples)
             .filter_map(|piece| transcriber.transcribe(piece))
             .collect();
@@ -345,18 +492,43 @@ impl Conversation {
         self: &Arc<Self>,
         say: Option<(String, Option<String>)>,
         wait: Duration,
+        start: bool,
         cancel: &CancellationToken,
     ) -> Result<std::result::Result<String, f32>> {
-        // Report a missing device now, rather than after loading the models.
+        let started = Instant::now();
+        let mut quiet_since = Instant::now();
+        let state = self.state();
+        if state.window_closed && !start {
+            return Ok(Ok(WINDOW_ENDED.to_owned()));
+        }
+        let reopen = state.window_closed;
+        drop(state);
+        // Check devices before waiting for the previous capture to finish.
         audio::describe_input()?;
         if say.is_some() {
             audio::describe_output()?;
         }
-        let started = Instant::now();
-        let mut quiet_since = Instant::now();
         let mut state = self.state();
+        loop {
+            if state.window_closed && !reopen {
+                return Ok(Ok(WINDOW_ENDED.to_owned()));
+            }
+            if cancel.is_cancelled() || self.shutdown.is_cancelled() {
+                bail!("Listening was cancelled");
+            }
+            if !state.is_open || state.session_alive() {
+                break;
+            }
+            state = self.wait(state);
+        }
+        let capture_lease = if state.is_open {
+            None
+        } else {
+            Some(audio::claim_input()?)
+        };
         state.microphone_error = None;
         state.loudest = None;
+        state.window_closed = false;
         state.sign_of_life = Some(Instant::now());
         state.is_waiting = true;
         state.told = None;
@@ -369,13 +541,15 @@ impl Conversation {
         );
         state.speech.extend(say);
         self.changed.notify_all();
-        if !state.is_open {
+        if let Some(capture_lease) = capture_lease {
             state.is_open = true;
+            state.session += 1;
+            state.last_voice = Some(Instant::now());
             state.mute_requested = false;
-            state.muted = false;
+            state.capture = CaptureState::Opening;
             state.is_ready = false;
             let ear = self.clone();
-            self.spawn(move || ear.keep_listening());
+            self.spawn(move || ear.keep_listening(capture_lease));
         }
         let result = loop {
             // The agent has stopped waiting for this call, for example because
@@ -387,7 +561,7 @@ impl Conversation {
                 ));
             }
             if cancel.is_cancelled() || self.shutdown.is_cancelled() {
-                state.sign_of_life = None;
+                state.close_capture();
                 state.interrupt();
                 break Err("Listening was cancelled".to_owned());
             }
@@ -398,11 +572,27 @@ impl Conversation {
             if let Some(error) = state.speech_error.take() {
                 break Err(format!("Speech is not working: {error}"));
             }
+            if state.sign_of_life.is_none() {
+                break Ok(Ok(if state.window_closed {
+                    WINDOW_ENDED.to_owned()
+                } else {
+                    "[Voice conversation ended. Do not listen again unless the user starts a new conversation.]".to_owned()
+                }));
+            }
             if let Some(text) = state.tell_agent("listen") {
                 break Ok(Ok(text));
             }
+            if state.heard.is_empty()
+                && state.capture == CaptureState::Open
+                && !state.mute_requested
+                && let Some(text) = state.partial.take()
+            {
+                break Ok(Ok(format!(
+                    "[Partial transcript. The user is still speaking. Call listen again without say and wait for the complete turn before acting.]\n{text}"
+                )));
+            }
             // Nobody answers before they have heard the question.
-            if state.muted
+            if state.capture != CaptureState::Open
                 || state.is_speaking()
                 || state.is_user_speaking
                 || state.loudest.is_none()
@@ -413,7 +603,7 @@ impl Conversation {
                 break Ok(Err(state.loudest.unwrap_or(f32::NEG_INFINITY)));
             }
             if started.elapsed() >= LONGEST_CALL {
-                break Ok(if state.muted {
+                break Ok(if state.mute_requested {
                     Ok("[Microphone muted. Wait silently with listen until unmuted.]".to_owned())
                 } else if state.is_user_speaking {
                     Ok("[The user is still speaking. Call listen again to hear them.]".to_owned())
@@ -451,7 +641,8 @@ impl Conversation {
         }
         let heard = state.tell_agent("the hook at the end of its turn");
         if heard.is_none() {
-            state.sign_of_life = None;
+            state.close_capture();
+            self.changed.notify_all();
         }
         heard
     }
@@ -463,6 +654,7 @@ impl Conversation {
         let mut speaker = None;
         let mut idle_since = Instant::now();
         let mut in_use = Instant::now();
+        let mut released_models = true;
         loop {
             let mut state = self.state();
             if self.shutdown.is_cancelled() {
@@ -474,15 +666,60 @@ impl Conversation {
                 state.speech.pop_front()
             };
             let Some((text, language)) = next else {
-                if speaker.is_some() && idle_since.elapsed() > IDLE {
+                if !state.is_user_speaking
+                    && state.session_alive()
+                    && let Some(id) = state.preview.take()
+                {
+                    let cancel = self.shutdown.child_token();
+                    state.previewing = Some(cancel.clone());
+                    self.changed.notify_all();
+                    while !matches!(
+                        state.capture,
+                        CaptureState::Muted | CaptureState::PreviewPaused
+                    ) && state.session_alive()
+                        && !cancel.is_cancelled()
+                    {
+                        state = self.wait(state);
+                    }
+                    drop(state);
+                    let result = (|| -> Result<()> {
+                        if !cancel.is_cancelled() {
+                            let voice = match &mut voice {
+                                Some(voice) => voice,
+                                None => voice.insert(Voice::load()?),
+                            };
+                            voice.preview(id, &mut speaker, &self.paused, &cancel)?;
+                        }
+                        Ok(())
+                    })();
+                    idle_since = Instant::now();
+                    let mut state = self.state();
+                    state.previewing = None;
+                    if !cancel.is_cancelled()
+                        && let Err(error) = result
+                    {
+                        state.preview_error = true;
+                        log!("PREVIEW", "{error:#}");
+                    }
+                    self.changed.notify_all();
+                    continue;
+                }
+                if state.window_closed || speaker.is_some() && idle_since.elapsed() > IDLE {
                     speaker = None;
                 }
-                if state.is_open || state.is_speaking() {
+                if state.is_open
+                    || state.is_speaking()
+                    || matches!(state.capture, CaptureState::Opening | CaptureState::Open)
+                {
                     in_use = Instant::now();
-                } else if voice.is_some() && in_use.elapsed() > KEEP_MODELS {
+                    released_models = false;
+                } else if (!released_models || voice.is_some())
+                    && (state.window_closed || in_use.elapsed() > KEEP_MODELS)
+                {
                     drop(state);
                     voice = None;
                     *self.transcriber.lock().unwrap() = None;
+                    released_models = true;
                     log!(
                         "MEMORY",
                         "speech models released until the next conversation"
@@ -493,6 +730,7 @@ impl Conversation {
                 continue;
             };
             let cancel = self.shutdown.child_token();
+            let session = state.session;
             state.saying = Some(cancel.clone());
             self.paused.store(false, Ordering::Relaxed);
             self.changed.notify_all();
@@ -517,12 +755,17 @@ impl Conversation {
             idle_since = Instant::now();
             let mut state = self.state();
             state.saying = None;
+            if state.is_open && result.is_ok() {
+                state.last_voice = Some(Instant::now());
+            }
             let seconds = started.elapsed().as_secs_f32();
             match result {
                 Ok(None) => log!("SPOKEN", "all of it, in {seconds:.1} s"),
                 Ok(Some(rest)) => {
                     log!("INTERRUPTED", "after {seconds:.1} s, before \"{rest}\"");
-                    state.unsaid = join(&rest, &state.unsaid);
+                    if state.session == session && state.sign_of_life.is_some() {
+                        state.unsaid = join(&rest, &state.unsaid);
+                    }
                 }
                 Err(error) => {
                     log!("ERROR", "speech: {error:#}");
@@ -535,14 +778,20 @@ impl Conversation {
     }
 
     /// The listening thread, which runs until the conversation ends.
-    fn keep_listening(&self) {
+    fn keep_listening(self: &Arc<Self>, capture_lease: std::fs::File) {
         let result = self.hear_user();
         let mut state = self.state();
-        if let Err(error) = result {
+        drop(capture_lease);
+        state.capture = if let Err(error) = result {
             log!("ERROR", "microphone: {error:#}");
             state.microphone_error = Some(format!("{error:#}"));
-            state.is_open = false;
-        }
+            CaptureState::Unavailable
+        } else {
+            log!("MIC CLOSED", "the conversation ended");
+            CaptureState::Closed
+        };
+        state.is_open = false;
+        state.close_capture();
         state.is_user_speaking = false;
         self.paused.store(false, Ordering::Relaxed);
         self.changed.notify_all();
@@ -556,13 +805,80 @@ impl Conversation {
         Ok(loaded.clone().unwrap())
     }
 
-    fn hear_user(&self) -> Result<()> {
+    fn capture_wanted(&self) -> bool {
+        let state = self.state();
+        state.session_alive() && !state.mute_requested && state.previewing.is_none()
+    }
+
+    /// Keep stream ownership here so mute and stop can drop it even while the
+    /// recognition models load or a device supplies no audio.
+    fn sync_capture(&self, microphone: &mut Option<Microphone>) -> Result<bool> {
+        let mut state = self.state();
+        loop {
+            if self.shutdown.is_cancelled() || !state.session_alive() {
+                microphone.take();
+                return Ok(false);
+            }
+            if state.mute_requested || state.previewing.is_some() {
+                microphone.take();
+                let next = if state.mute_requested {
+                    CaptureState::Muted
+                } else {
+                    CaptureState::PreviewPaused
+                };
+                if state.capture != next {
+                    state.capture = next;
+                    state.is_user_speaking = false;
+                    state.partial = None;
+                    state.loudest = None;
+                    self.paused.store(false, Ordering::Relaxed);
+                    log!("MIC", "{}", next.message());
+                    self.changed.notify_all();
+                }
+                state = self.wait(state);
+            } else if microphone.is_some() {
+                state.capture = CaptureState::Open;
+                return Ok(true);
+            } else {
+                state.capture = CaptureState::Opening;
+                drop(state);
+                *microphone = Microphone::open_while(&self.shutdown, || self.capture_wanted())?;
+                state = self.state();
+            }
+        }
+    }
+
+    fn hear_user(self: &Arc<Self>) -> Result<()> {
         let opened = Instant::now();
         // Find a missing microphone before spending time on loading the model.
-        let mut microphone = Microphone::open(&self.shutdown)?;
-        let detector = SpeechDetector::load()?;
-        let transcriber = self.transcriber()?;
-        let who = Who::load()?.map(Arc::new);
+        let mut microphone = None;
+        if !self.sync_capture(&mut microphone)? {
+            return Ok(());
+        }
+        let (loaded, models) = mpsc::sync_channel(1);
+        let conversation = self.clone();
+        self.spawn(move || {
+            let result = (|| -> Result<_> {
+                Ok((
+                    SpeechDetector::load()?,
+                    conversation.transcriber()?,
+                    Who::load()?.map(Arc::new),
+                ))
+            })();
+            let _ = loaded.send(result);
+        });
+        let (detector, transcriber, who) = loop {
+            if !self.sync_capture(&mut microphone)? {
+                return Ok(());
+            }
+            match models.recv_timeout(TICK) {
+                Ok(result) => break result?,
+                Err(mpsc::RecvTimeoutError::Timeout) => (),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    bail!("Recognition model loading ended unexpectedly")
+                }
+            }
+        };
         let judge = who.clone();
         let (audio_out, audio_in) = mpsc::channel::<(usize, Vec<f32>)>();
         let (text_out, text_in) = mpsc::channel();
@@ -612,12 +928,12 @@ impl Conversation {
         // the agent's voice always remains, and must not interrupt itself.
         let can_interrupt = |is_private| is_private || who.is_some();
         let mut is_private = audio::output_is_private();
-        microphone.remove_echo(!is_private);
+        microphone.as_mut().unwrap().remove_echo(!is_private);
         let mut deaf_until = Instant::now();
         if !can_interrupt(is_private) {
             // It has heard the agent's greeting. Otherwise, keep what the user
             // may have said while the models were loading.
-            microphone.clear();
+            microphone.as_mut().unwrap().clear();
         }
         log!(
             "MIC OPEN",
@@ -639,10 +955,37 @@ impl Conversation {
         let mut is_noise = false;
         let mut checked = Instant::now();
         let mut steps = 0_usize;
-        loop {
+        'capture: loop {
+            if !self.capture_wanted() {
+                microphone.take();
+                waiting.clear();
+                turns.reset();
+                detector.reset();
+                wanted.lock().unwrap().clear();
+                is_recognised = false;
+                is_noise = false;
+                if !self.sync_capture(&mut microphone)? {
+                    return Ok(());
+                }
+                is_private = audio::output_is_private();
+                microphone.as_mut().unwrap().remove_echo(!is_private);
+                deaf_until = Instant::now();
+                was_speaking = false;
+                invite = true;
+            }
             while waiting.len() < STEP {
                 let asked = Instant::now();
-                waiting.extend(microphone.next(&self.shutdown)?);
+                let Some(audio) = microphone
+                    .as_mut()
+                    .unwrap()
+                    .next_while(&self.shutdown, || self.capture_wanted())?
+                else {
+                    if self.shutdown.is_cancelled() {
+                        return Ok(());
+                    }
+                    continue 'capture;
+                };
+                waiting.extend(audio);
                 if asked.elapsed() > STALL {
                     log!(
                         "GAP",
@@ -662,61 +1005,13 @@ impl Conversation {
                     .zip(turns.recent(JUDGED))
                     .is_some_and(|(who, recent)| who.is_certain(recent));
             let mut state = self.state();
-            if state
-                .sign_of_life
-                .is_none_or(|last| last.elapsed() > SIGN_OF_LIFE)
-            {
-                let why = match state.sign_of_life {
-                    None => "the conversation ended",
-                    Some(_) => "the agent was silent for too long",
-                };
-                log!("MIC CLOSED", "{why}");
-                state.is_open = false;
-                return Ok(());
-            }
-            if state.mute_requested {
-                drop(microphone);
-                waiting.clear();
-                turns.reset();
-                detector.reset();
-                wanted.lock().unwrap().clear();
-                is_recognised = false;
-                state.is_user_speaking = false;
-                state.loudest = None;
-                self.paused.store(false, Ordering::Relaxed);
-                state.muted = true;
-                log!("MIC", "muted, input stream closed");
-                self.changed.notify_all();
-                loop {
-                    if self.shutdown.is_cancelled()
-                        || state
-                            .sign_of_life
-                            .is_none_or(|last| last.elapsed() > SIGN_OF_LIFE)
-                    {
-                        state.is_open = false;
-                        return Ok(());
-                    }
-                    if !state.mute_requested {
-                        break;
-                    }
-                    state = self.wait(state);
-                }
-                drop(state);
-                microphone = Microphone::open(&self.shutdown)?;
-                is_private = audio::output_is_private();
-                microphone.remove_echo(!is_private);
-                deaf_until = Instant::now();
-                was_speaking = false;
-                invite = true;
-                self.state().muted = false;
-                log!("MIC", "unmuted");
-                self.changed.notify_all();
+            if !state.session_alive() || state.mute_requested || state.previewing.is_some() {
                 continue;
             }
             let is_speaking = state.saying.is_some();
             if is_speaking && !was_speaking {
                 is_private = audio::output_is_private();
-                microphone.remove_echo(!is_private);
+                microphone.as_mut().unwrap().remove_echo(!is_private);
             }
             was_speaking = is_speaking;
             if is_speaking && !can_interrupt(is_private) && !state.is_user_speaking {
@@ -794,6 +1089,10 @@ impl Conversation {
                 Step::Transcribe(number, audio) => {
                     let _ = audio_out.send((number, audio));
                 }
+                Step::Partial(text) => {
+                    log!("PARTIAL TURN", "recognized part of an ongoing turn");
+                    state.partial = Some(text);
+                }
                 Step::Started => {
                     speech_started = Instant::now();
                     is_recognised = false;
@@ -814,6 +1113,7 @@ impl Conversation {
                     let seconds = speech_started.elapsed().as_secs_f32();
                     log!("NO WORDS", "false alarm of {seconds:.1} s");
                     is_noise = false;
+                    state.partial = None;
                     state.is_user_speaking = false;
                     self.paused.store(false, Ordering::Relaxed);
                 }
@@ -821,6 +1121,7 @@ impl Conversation {
                     let seconds = speech_started.elapsed().as_secs_f32();
                     log!("TURN", "\"{text}\", after {seconds:.1} s");
                     let text = crate::polish::turn(text);
+                    state.partial = None;
                     if state.is_speaking() && crate::polish::is_nod(&text) {
                         log!("NOD", "the agent goes on speaking");
                         self.paused.store(false, Ordering::Relaxed);
@@ -829,6 +1130,10 @@ impl Conversation {
                         state.interrupt();
                     }
                     is_noise = false;
+                    state
+                        .first_transcript_ready
+                        .get_or_insert_with(Instant::now);
+                    state.last_voice = Some(Instant::now());
                     state.heard.push(text);
                     state.is_user_speaking = false;
                     drop(state);
@@ -882,5 +1187,101 @@ mod tests {
         state.heard.push("Create a page.".to_owned());
         state.heard.push("Make it blue.".to_owned());
         assert_eq!(state.take_heard().unwrap(), "Create a page.\nMake it blue.");
+    }
+
+    #[test]
+    fn a_closed_window_ends_only_its_own_session() {
+        let speaking = CancellationToken::new();
+        let preview = CancellationToken::new();
+        let conversation = Arc::new(Conversation {
+            state: Mutex::new(State {
+                session: 2,
+                is_open: true,
+                capture: CaptureState::Open,
+                sign_of_life: Some(Instant::now()),
+                speech: [("Queued speech".to_owned(), None)].into(),
+                saying: Some(speaking.clone()),
+                previewing: Some(preview.clone()),
+                partial: Some("Partial speech".to_owned()),
+                ..State::default()
+            }),
+            changed: Condvar::new(),
+            paused: Arc::default(),
+            transcriber: Mutex::default(),
+            shutdown: CancellationToken::new(),
+            threads: Arc::default(),
+        });
+        conversation.end_from_window(1);
+        assert_eq!(conversation.capture_status(), (true, CaptureState::Open));
+        conversation.end_from_window(2);
+        let state = conversation.state();
+        assert_eq!(state.activity(), None);
+        assert_eq!(state.capture, CaptureState::Closing);
+        assert!(state.speech.is_empty() && state.partial.is_none());
+        assert!(speaking.is_cancelled() && preview.is_cancelled());
+        drop(state);
+        assert_eq!(
+            conversation
+                .listen(
+                    None,
+                    Duration::from_secs(1),
+                    false,
+                    &CancellationToken::new()
+                )
+                .unwrap()
+                .unwrap(),
+            WINDOW_ENDED
+        );
+    }
+
+    #[test]
+    #[ignore = "needs downloaded models, an output device and a silent CLIVOICE_FAKE_MICROPHONE WAV"]
+    fn capture_stays_closed_during_preview_and_window_stop() {
+        assert!(
+            audio::fake_microphone().is_some(),
+            "This test must use a WAV fixture"
+        );
+        let cancel = CancellationToken::new();
+        let conversation = Conversation::new(cancel.clone());
+        let ear = conversation.clone();
+        let listening =
+            std::thread::spawn(move || ear.listen(None, Duration::from_secs(45), true, &cancel));
+        let wait_for = |check: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !check() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(
+                check(),
+                "capture status: {:?}",
+                conversation.capture_status()
+            );
+        };
+        wait_for(&|| conversation.capture_status() == (true, CaptureState::Open));
+        assert!(
+            audio::claim_input().is_err(),
+            "a second microphone owner must be refused"
+        );
+        conversation.request_preview(Some(3));
+        wait_for(&|| conversation.capture_status() == (true, CaptureState::PreviewPaused));
+        conversation.request_mute(true);
+        wait_for(&|| conversation.capture_status() == (true, CaptureState::Muted));
+        conversation.request_preview(None);
+        wait_for(&|| conversation.state().previewing.is_none());
+        assert_eq!(conversation.capture_status(), (true, CaptureState::Muted));
+        conversation.request_mute(false);
+        wait_for(&|| conversation.capture_status() == (true, CaptureState::Open));
+        let session = conversation.state().session;
+        conversation.end_from_window(session);
+        assert!(
+            listening
+                .join()
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .contains("Voice conversation ended")
+        );
+        wait_for(&|| conversation.capture_status() == (false, CaptureState::Closed));
+        conversation.stop();
     }
 }

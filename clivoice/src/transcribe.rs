@@ -184,7 +184,7 @@ fn without_labels(text: &str) -> String {
     if labels == 0 || labels == 1 && words.len() > 2 {
         return text.to_owned();
     }
-    let kept = (0..words.len()).filter(|&n| !is_label(n) && !(n > 0 && is_label(n - 1)));
+    let kept = (0..words.len()).filter(|&n| !(is_label(n) || n > 0 && is_label(n - 1)));
     kept.map(|n| words[n]).collect::<Vec<_>>().join(" ")
 }
 

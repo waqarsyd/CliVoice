@@ -32,6 +32,8 @@ const WORTHWHILE: usize = samples(8_000);
 /// much, but keeps the memory that its longest piece needed: 3.4 GB for 28 s, and
 /// 2.2 GB for this.
 pub const LONGEST_PIECE: usize = samples(14_000);
+/// Let the listener see what has been recognized during a long, ongoing turn.
+const PARTIAL_INTERVAL: usize = samples(20_000);
 /// Speech without a pause is cut at the quietest moment in this much of its end.
 const CUT: usize = samples(3_000);
 /// A turn this long is probably a television.
@@ -87,6 +89,8 @@ pub enum Step {
     Started,
     /// Transcribe this audio and give the text to `transcribed`, with its number.
     Transcribe(usize, Vec<f32>),
+    /// A snapshot of recognized text. A finished turn still includes all of it.
+    Partial(String),
     /// The user has finished. Holds what they said, if it meant anything.
     Finished(Option<String>),
 }
@@ -95,6 +99,7 @@ pub enum Step {
 #[derive(Default)]
 struct Piece {
     number: usize,
+    forced_cut: bool,
     /// `None` until it has been transcribed.
     text: Option<Option<String>>,
 }
@@ -119,6 +124,7 @@ pub struct Turns {
     in_turn: bool,
     silence: usize,
     length: usize,
+    last_partial: Option<(usize, usize)>,
 }
 
 impl Turns {
@@ -150,7 +156,11 @@ impl Turns {
                 let end = quietest(&self.audio);
                 let audio = self.audio.drain(..end).collect();
                 let number = self.next_number();
-                self.done.push(Piece { number, text: None });
+                self.done.push(Piece {
+                    number,
+                    forced_cut: true,
+                    text: None,
+                });
                 return Step::Transcribe(number, audio);
             }
         } else if self.speaking {
@@ -161,10 +171,20 @@ impl Turns {
         }
         if self.latest.is_none() && self.silence >= PAUSE {
             let number = self.next_number();
-            self.latest = Some((Piece { number, text: None }, self.audio.len()));
+            self.latest = Some((
+                Piece {
+                    number,
+                    ..Piece::default()
+                },
+                self.audio.len(),
+            ));
             return Step::Transcribe(number, self.audio.clone());
         }
-        self.finish()
+        if is_speech {
+            self.partial()
+        } else {
+            self.finish()
+        }
     }
 
     fn next_number(&mut self) -> usize {
@@ -218,6 +238,34 @@ impl Turns {
             .collect()
     }
 
+    fn partial(&mut self) -> Step {
+        let (last_at, last_count) = self.last_partial.unwrap_or_default();
+        if self.length - last_at < PARTIAL_INTERVAL {
+            return Step::Nothing;
+        }
+        let ready_count = self
+            .done
+            .iter()
+            .take_while(|piece| piece.text.is_some())
+            .count();
+        let ready = &self.done[..ready_count];
+        if !ready[last_count..]
+            .iter()
+            .any(|piece| matches!(piece.text, Some(Some(_))))
+        {
+            return Step::Nothing;
+        }
+        let text = polish::join_pieces(ready.iter().filter_map(|piece| {
+            piece
+                .text
+                .as_ref()?
+                .as_deref()
+                .map(|text| (text, piece.forced_cut))
+        }));
+        self.last_partial = Some((self.length, ready.len()));
+        Step::Partial(text)
+    }
+
     fn finish(&mut self) -> Step {
         let too_long = self.length >= LONGEST_TURN;
         let Some((latest, _)) = &self.latest else {
@@ -225,12 +273,17 @@ impl Turns {
         };
         let pieces = self.done.iter().chain([latest]);
         let Some(texts) = pieces
-            .map(|piece| piece.text.as_ref())
+            .map(|piece| {
+                piece
+                    .text
+                    .as_ref()
+                    .map(|text| text.as_deref().map(|text| (text, piece.forced_cut)))
+            })
             .collect::<Option<Vec<_>>>()
         else {
             return Step::Nothing;
         };
-        let text = polish::join(texts.into_iter().flatten().map(String::as_str));
+        let text = polish::join_pieces(texts.into_iter().flatten());
         let pause = if polish::is_hanging(&text) {
             HANGING
         } else if is_complete(&text) {
@@ -338,7 +391,7 @@ mod tests {
                         waiting.push((now + delay, number));
                     }
                     Step::Finished(text) => heard.push((now, text)),
-                    Step::Nothing | Step::Started => {}
+                    Step::Nothing | Step::Started | Step::Partial(_) => {}
                 }
             }
         }
@@ -431,7 +484,39 @@ mod tests {
         let (heard, _) = run(&[(true, 60_000), (false, 5_000)], 500, "More.");
         assert_eq!(heard.len(), 1);
         // Each cut is up to three seconds before the longest piece.
-        assert_eq!(heard[0].1, said("More. More. More. More. More. More."));
+        assert_eq!(heard[0].1, said("More More More More More More."));
+    }
+
+    #[test]
+    fn continuous_speech_provides_snapshots_before_the_complete_turn() {
+        let mut turns = Turns::default();
+        let sound = vec![0.0; samples(100)];
+        let mut snapshots = Vec::new();
+        for elapsed in (100..=65_000).step_by(100) {
+            match turns.hear(&sound, true) {
+                Step::Transcribe(number, _) => turns.transcribed(number, said("More.")),
+                Step::Partial(text) => snapshots.push((elapsed, text)),
+                Step::Finished(_) => panic!("the user is still speaking"),
+                Step::Nothing | Step::Started => {}
+            }
+        }
+        assert_eq!(snapshots[0], (20_100, "More.".to_owned()));
+        assert_eq!(snapshots.len(), 3);
+        assert!(
+            snapshots.windows(2).all(|pair| {
+                pair[1].0 - pair[0].0 >= 20_000 && pair[1].1.len() > pair[0].1.len()
+            })
+        );
+        let mut finished = None;
+        for _ in 0..22 {
+            match turns.hear(&sound, false) {
+                Step::Transcribe(number, _) => turns.transcribed(number, said("Done.")),
+                Step::Finished(text) => finished = text,
+                Step::Partial(_) => panic!("a pause should deliver the full turn"),
+                _ => {}
+            }
+        }
+        assert_eq!(finished, said("More More More More More Done."));
     }
 
     #[test]

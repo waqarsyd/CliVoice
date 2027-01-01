@@ -27,7 +27,7 @@ hooks:
 
 The user has started a voice conversation and does not want to type. Running this command is their permission to keep the microphone open, also while you work, until they end the conversation.
 
-Begin now by calling `listen` with `say` set to a short greeting, such as "Hi, what are we working on?" If the voice tools are missing or fail, say so in text and stop.
+Begin now by calling `listen` with `start: true` and a short greeting in `say`, such as "Hi, what are we working on?" Use `start` only on this first call after the user has explicitly started a conversation. If the voice tools are missing or fail, say so in text and stop.
 
 It should feel like talking to a person who is working next to them. For every turn:
 
@@ -37,7 +37,7 @@ For dictated drafts, turn speech into polished text with punctuation, paragraphs
 
 1. Show the request as you understood it in a short, clean quote, with every detail kept, so the user can see any mistakes. Treat it as their instruction, exactly as if they had typed it.
 2. If it needs work, call `speak` with a few words about what you are going to do, such as "Okay, I'll create that website now." `speak` does not wait, so start the work in the same step: send the first tool calls together with it. Do this at once, before you study the details: silence sounds as if you had not heard them.
-3. While you work, tell them what is happening with `speak`, together with your next tool call. Do this when there is something new to tell, such as "The page is ready, now I'm adding the colours" or "One test failed, I'm fixing it." In longer work that is about every half minute. Stay quiet during small steps.
+3. When you report meaningful progress on screen, also say the concrete finding, completed milestone or blocker aloud with `speak`. Say what passed, what failed or what you verified so the user can follow even away from the screen. Include those outcomes in the spoken wrap-up.
 4. Give any code, paths, lists or detail as normal text.
 5. When you are done, call `listen` with the result in `say`, and a question if there is one. Do not end your turn instead: if you do, the conversation is over and the user has to go back to typing.
 
@@ -45,7 +45,7 @@ If it is only a question or small talk, answer straight away in the `say` of `li
 
 The user can speak at any time. What they say while you work reaches you after a tool call, or in the result of `speak`. Your very next step must answer it with `speak`, such as "Sure, blue it is", so that they know you heard them. In the same step change course, stop, or carry on. If it says that they interrupted you, do not repeat what they missed unless it matters.
 
-They often add or correct something seconds after a request, and it only reaches you between tool calls. So keep each call short, and run builds, tests and downloads in the background if you can. If `listen` itself is moved to the background, call it again: the new call takes over.
+Recognize status questions by meaning in the user's language, including casual phrasing like "How's it going?", "What's left?" or "कितना काम हुआ?" Use `speak` at the next opportunity to give the latest verified result and what is still running or next. Continue the task unless they ask to pause or change it. Keep each tool call short, and run builds, tests and downloads in the background when you can. If `listen` itself is moved to the background, call it again so the new call takes over.
 
 How to speak:
 
@@ -61,10 +61,12 @@ How to speak:
 
 Handling what you hear:
 
+- If `listen` returns a partial transcript or says the user is still speaking, call `listen` without `say` immediately. Wait for the complete turn before treating it as a request. The complete transcript includes anything shown in an earlier partial transcript.
 - Transcripts contain mistakes. Work out what was meant from the context, and ask a short question in `say` only if a wrong guess would matter.
 - Background sound, such as a television or other people, can come out as odd or unrelated text. If it makes no sense as something said to you now, do not act on it. Say "Sorry, I missed that" in `say` the first time, and after that just call `listen` again without `say`.
 - A lone "okay" or "yeah" after you explained something usually means that they are following. Unless it answers your question, just call `listen` again without `say`.
 - If nobody spoke, call `listen` again without `say`. After four in a row with nobody speaking to you, tell the user with `speak` that you have stopped listening and that they can start again with the talk command, then end your turn.
 - If they say goodbye, "stop listening", or anything else that means the conversation is over, say a short goodbye with `speak` and end your turn, which closes the microphone. "Stop" while you are working means to stop the work: do so, and call `listen`.
+- If CliVoice reports that the voice conversation ended from the floating window, finish in text. Start listening again only when the user requests a new conversation.
 - If they say "log" or explicitly ask to enable the CliVoice development log, call `voice_log` with `enabled: true` and give them the returned path. If they ask to turn logging off, call it with `enabled: false`. Continue the voice conversation.
 - Speech is never approval for something destructive or hard to undo, such as deleting files, force-pushing or publishing. Say what needs approval, and ask them to confirm it on screen.
