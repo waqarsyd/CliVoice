@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>CliVoice · Floating controls prototype</title>
+  <link rel="stylesheet" href="overlay.css">
+  <script src="overlay.js" defer></script>
+</head>
+<body>
+  <div class="studio">
+    <header class="studio-header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <span></span><span></span><span></span><span></span>
+        </span>
+        <span>CliVoice</span>
+        <span class="brand-detail">Overlay prototype</span>
+      </div>
+      <button class="reset-button" id="reset-preview" type="button">
+        <span class="reset-mark" aria-hidden="true">↻</span>
+        <span>Reset preview</span>
+      </button>
+    </header>
+
+    <main>
+      <div class="intro">
+        <div>
+          <h1>Floating controls</h1>
+          <p>Drag the orb to either edge. Click it to open the controls.</p>
+        </div>
+        <div class="activity-options" role="group" aria-label="Preview activity">
+          <button type="button" data-activity-option="idle" aria-pressed="false">Idle</button>
+          <button type="button" data-activity-option="listening" aria-pressed="true">Listening</button>
+          <button type="button" data-activity-option="speaking" aria-pressed="false">Speaking</button>
+        </div>
+      </div>
+
+      <section class="desktop" aria-label="Overlay preview workspace">
+        <div class="desktop-grid" aria-hidden="true"></div>
+        <div class="dock-guide dock-guide-left" aria-hidden="true"></div>
+        <div class="dock-guide dock-guide-right" aria-hidden="true"></div>
+
+        <div class="terminal">
+          <div class="terminal-header">
+            <span class="terminal-icon" aria-hidden="true">›_</span>
+            <span>Codex CLI</span>
+            <span class="terminal-project">CliVoice</span>
+          </div>
+          <div class="terminal-body">
+            <div class="terminal-command"><span aria-hidden="true">›</span> <code>$talk</code></div>
+            <div class="terminal-status" aria-live="polite">
+              <span class="terminal-dot" aria-hidden="true"></span>
+              <span id="preview-status">Listening for your request.</span>
+            </div>
+            <div class="terminal-context" id="preview-context" hidden></div>
+          </div>
+        </div>
+
+        <div class="voice-overlay" id="voice-overlay" data-edge="right" data-activity="listening">
+          <div class="overlay-glass" aria-hidden="true"></div>
+          <button class="orb" type="button" aria-controls="voice-actions" aria-expanded="false"
+                  aria-label="Open voice controls" aria-describedby="orb-help">
+            <span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+            <span class="orb-status" aria-hidden="true"></span>
+            <span class="tip">Open controls</span>
+          </button>
+
+          <div class="voice-actions" id="voice-actions" role="group" aria-label="Voice controls" inert>
+            <button class="voice-action" type="button" data-action="add" aria-label="Add context"
+                    aria-expanded="false" aria-controls="context-options">
+              <span class="icon icon-plus" aria-hidden="true"></span><span class="tip">Add context</span>
+            </button>
+            <button class="voice-action" type="button" data-action="share" aria-label="Share screen" aria-pressed="false">
+              <span class="icon icon-screen" aria-hidden="true"><i></i></span><span class="tip">Share screen</span>
+            </button>
+            <button class="voice-action" type="button" data-action="mute" aria-label="Mute microphone" aria-pressed="false">
+              <span class="icon icon-mic" aria-hidden="true"><i></i></span><span class="tip">Mute microphone</span>
+            </button>
+            <button class="voice-action" type="button" data-action="close" aria-label="End voice session">
+              <span class="icon icon-close" aria-hidden="true"></span><span class="tip">End session</span>
+            </button>
+          </div>
+
+          <div class="context-options" id="context-options" hidden>
+            <div class="context-heading">Add context</div>
+            <button class="attach-button" type="button">
+              <span class="icon icon-paperclip" aria-hidden="true"></span>
+              <span>Choose a file</span>
+            </button>
+            <input class="file-picker" type="file" hidden aria-label="Choose a context file">
+          </div>
+        </div>
+        <p class="sr-only" id="orb-help">Use the arrow keys to reposition the orb. Press Escape to collapse the controls.</p>
+        <p class="sr-only" id="overlay-announcement" aria-live="polite"></p>
+      </section>
+
+      <footer class="preview-footer">
+        <span><i aria-hidden="true"></i> Preview only. Mic and screen sharing are simulated.</span>
+        <span>Tab to move between controls. <kbd>Esc</kbd> to collapse.</span>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>
