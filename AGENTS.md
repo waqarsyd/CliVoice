@@ -39,6 +39,7 @@ Goal: give existing AI coding agents a voice through a small set of tools, witho
 - **2026-12-31: `speak` also accepts `say`, and `listen` accepts `text`.** Codex mixed them up, and ended the conversation at the error. The documented names have not changed.
 - **2026-12-31: speech follows the user's language, and the screen stays in English,** by the user's wish. They speak Hinglish, and want code, answers and quotes in English. The talk instructions say so in all three places, and it can be changed by asking.
 - **The development log is off by default and holds text, not sound.** The user asked for it, to find mistakes and gaps in real use, and only for developing this tool. Each line has a time and an event, such as `RECOGNISED` with the loudness of the voice and of the background, `NO WORDS` for a false alarm, or `GAP` when the microphone delivered nothing.
+- **Push each verified batch to GitHub as it finishes.** The user resumes work from this repository when switching coding agents. Use the configured GitHub author identity for Waqar. Claude Code's project settings turn off its automatic commit co-author trailer.
 
 ## Verified on Windows 11, 2026-12-30
 
