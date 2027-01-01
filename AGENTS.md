@@ -167,6 +167,7 @@ V1 is not complete until the acceptance tests in section 5 of the handover pass.
 ## Audit continuation, 2027-01-02
 
 - In the Windows conversation window, **−** minimizes to a draggable orb. The person button in its controls opens the live voice picker. Native desktop input at 150% display scaling verified drag and edge snap, capture mute and unmute, restoring the card, saving a voice choice and closing the conversation. The Windows archive was verified and installed. All 59 default release tests and strict Clippy passed. [Minimized window audit](docs/CliVoice_Audit_2026-12-31.md#minimized-windows-voice-window-2027-01-02)
+- Windows now opens directly as a fixed-size orb, superseding the minimize button and full card. **+** shows status and log state. The picker, mute and close stay in the same floating window. The package passed native dock, voice selection, capture, playback, focus and reopening checks at 150% display scaling. All 56 default Windows release tests and strict Clippy passed. [Orb-first window audit](docs/CliVoice_Audit_2026-12-31.md#orb-first-windows-interface-2027-01-02)
 
 ## Name and other tools
 

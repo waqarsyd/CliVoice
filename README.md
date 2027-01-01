@@ -6,12 +6,12 @@ Talk to your AI coding tool instead of typing. Everything for the voice tool is 
 
 1. Connect your headphones or earbuds.
 2. With an extracted Windows package or a local installation in `app`, double-click **Set up CliVoice.bat**. For a fresh source checkout, [build CliVoice](clivoice/README.md#build) and run the new executable with `install`. On first interactive setup, you can teach CliVoice your voice or skip and start right away. Setup connects the supported coding tools it finds and prints a result for each one. Rerun it after installing another CLI or moving CliVoice.
-3. Open a new session. Enter `$talk` in Codex or `/talk` in the other [supported CLIs](clivoice/README.md#use). Speak after the greeting. **Got it** means that your words reached the agent. Drag the status area to move the window. Drag its bottom-right corner to resize it, or right-click that corner for the size slider. In Windows, an off-screen window returns to the visible work area. A configured Windows Terminal shortcut can also start a conversation.
+3. Open a new session. Enter `$talk` in Codex or `/talk` in the other [supported CLIs](clivoice/README.md#use). Speak after the greeting. **Got it** means that your words reached the agent. A configured Windows Terminal shortcut can also start a conversation.
 4. Say “goodbye” or click **×** to end the voice conversation and close its microphone.
 
-Click the microphone at the top left of the floating window to mute CliVoice. A red crossed-out mic and **Microphone muted** confirm the input stream has closed. Spoken replies continue. Click again to resume in the same conversation. While muted, voice commands cannot reach CliVoice. Other apps may still use your microphone.
+On Windows, CliVoice opens as a floating orb. Its glow and waveform follow the conversation. Drag it to either screen edge or click it to open the controls. Click **+** for the current status and development log indicator. Clicking outside the controls or pressing Esc collapses them. On macOS and Linux, drag the status area to move the window and drag or right-click the bottom-right corner to resize it.
 
-On Windows, click **−** during a conversation to minimize the window to an orb. Drag it to either edge or click it to open the controls. **+** restores the full window, and the person icon opens the voice picker. Clicking outside the controls or pressing Esc collapses them.
+Click the microphone to mute CliVoice. A red crossed-out microphone confirms the input stream has closed. Spoken replies continue. Click again to resume in the same conversation. While muted, voice commands cannot reach CliVoice. Other apps may still use your microphone.
 
 Click the small person next to the microphone to choose a voice in the floating window. Arrows and dots play samples. During a live preview, CliVoice pauses capture and plays the sample between spoken replies. **Use voice** saves your choice. **Back** or Esc cancels. Already generated audio finishes in its original voice.
 
@@ -21,7 +21,7 @@ To try another natural voice, say “Switch to voice 5 and speak at speed 1.2.�
 
 To set up or refresh voice learning later, run **Learn my voice.bat** and speak for 25 seconds. CliVoice applies the learned voice filter from the next conversation. **Forget my voice.bat** removes the saved print.
 
-If something goes wrong, say "log" during the conversation or enter `$log` in Codex or `/log` in another supported CLI. CliVoice gives you the local log path. The top of the floating window always shows **Log on**, with an orange dot, or **Log off**. Ask the agent to check the entries while you reproduce the issue.
+If something goes wrong, say "log" during the conversation or enter `$log` in Codex or `/log` in another supported CLI. CliVoice gives you the local log path. An orange dot shows that the log is on. On Windows, click **+** or hover over the orb to read the log status. Ask the agent to check the entries while you reproduce the issue.
 
 ## Talk in Hindi, read in English
 
