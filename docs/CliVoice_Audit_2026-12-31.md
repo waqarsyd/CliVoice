@@ -151,3 +151,9 @@ The live conversation produced a complete long turn after several marked preview
 - A separate warmed recognizer test decoded the same 8.4-second Hinglish clip in 7.30–7.32 seconds with four threads, 10.86 seconds with two, and 18.85 seconds with one. The decoded text matched across thread counts. CliVoice keeps the four-thread limit and uses fewer threads when fewer processors are available.
 - The packaged MCP test passed concurrent listen supersession, transcript delivery, natural audio queueing and capture closure. The ZIP and its staged executable matched their SHA-256 checks. The 59 default release tests, strict Clippy, and the generated English and Hindi model test passed.
 - The package was installed at `app/clivoice.exe`. A fresh MCP connection verified the existing voice print with capture closed. Currently connected clients load the update after reconnecting. [Windows archive](../clivoice/target/windows-recognition-performance/clivoice-0.1.0-windows-unsigned.zip)
+
+### Orb mute indicator, 2027-01-02
+
+- The Windows orb shows the voice-reactive color field without the white waveform. When CliVoice mutes capture, the orb shows a red badge with a slashed microphone. The log indicator remains visible when enabled. [Orb drawing](../clivoice/src/overlay/compact.rs)
+- A native Windows replay at 150% scaling exercised mute, unmute, playback and close with a generated microphone input. Window captures confirmed the centered badge appeared only while muted and the lower glow kept moving during speech. All 59 release tests and strict Clippy passed. The tested binary and Windows archive matched their SHA-256 checks. [Windows archive](../clivoice/target/windows-orb-mute-indicator/clivoice-0.1.0-windows-unsigned.zip)
+- Installed at `app/clivoice.exe` with the previous binary retained for rollback. A fresh MCP process validated the existing voice print with the microphone closed. Connected clients load the new orb after reconnecting.

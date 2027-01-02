@@ -21,6 +21,7 @@ const STATUS_PANEL: f32 = 62.;
 const PICKER_PANEL: f32 = 123.;
 const EDGE_INSET: f32 = 12.;
 const FRAME: Duration = Duration::from_millis(16);
+const MUTE_COLOR: Color32 = Color32::from_rgb(205, 53, 73);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Edge {
@@ -281,7 +282,17 @@ impl Compact {
                 Stroke::new(1., tint.gamma_multiply(amount)),
             );
         }
-        paint_wave(ui, center, shown, tint, rate, level);
+        if muted {
+            ui.painter().circle_filled(center, 13., MUTE_COLOR);
+            paint_microphone(ui.painter(), center, true, MUTE_COLOR);
+        }
+        if shown.log {
+            ui.painter().circle_filled(
+                center + vec2(15., -15.),
+                2.6,
+                Color32::from_rgb(255, 176, 64),
+            );
+        }
 
         if orb.drag_started() {
             self.snapping = false;
@@ -339,10 +350,15 @@ impl Compact {
             } else {
                 "Mute microphone"
             };
-            let red = Color32::from_rgb(205, 53, 73);
             let at_mic = at(2.);
-            let mic = control(ui, "microphone", at_mic, mic_label, muted.then_some(red));
-            paint_microphone(ui.painter(), at_mic, muted, red);
+            let mic = control(
+                ui,
+                "microphone",
+                at_mic,
+                mic_label,
+                muted.then_some(MUTE_COLOR),
+            );
+            paint_microphone(ui.painter(), at_mic, muted, MUTE_COLOR);
             if mic {
                 return Some(Action::ToggleMute);
             }
@@ -391,27 +407,6 @@ fn transition(ctx: &egui::Context, id: &str, active: bool) -> f32 {
         0.22,
         egui::emath::easing::cubic_out,
     )
-}
-
-fn paint_wave(ui: &egui::Ui, center: Pos2, shown: Shown, tint: Color32, rate: f32, level: f32) {
-    let time = ui.input(|i| i.time) as f32;
-    let muted = shown.capture == CaptureState::Muted;
-    let amplitude = if muted { 0. } else { 0.35 + 0.65 * level };
-    let ink = Color32::WHITE.lerp_to_gamma(tint, if muted { 0.4 } else { 0.15 + 0.35 * level });
-    for bar in -2_i32..=2 {
-        let center = center + vec2(bar as f32 * 5., 0.);
-        let motion = 0.72 + 0.28 * (time * (2. + rate) + bar as f32).sin();
-        let height = 3. + (19. - bar.abs() as f32 * 4.) * motion * amplitude;
-        ui.painter()
-            .rect_filled(Rect::from_center_size(center, vec2(2.5, height)), 1.25, ink);
-    }
-    if shown.log {
-        ui.painter().circle_filled(
-            center + vec2(15., -15.),
-            2.6,
-            Color32::from_rgb(255, 176, 64),
-        );
-    }
 }
 
 fn draw_options(ui: &mut egui::Ui, panel: Rect, status: &str, log: bool) {
