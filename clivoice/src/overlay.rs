@@ -835,12 +835,18 @@ impl Overlay {
     }
 }
 
+#[cfg(windows)]
+const VOICE_INK: Color32 = Color32::from_rgb(27, 48, 76);
+#[cfg(not(windows))]
+const VOICE_INK: Color32 = Color32::WHITE;
+
 fn paint_microphone(paint: &egui::Painter, center: Pos2, muted: bool, background: Color32) {
-    let ink = Stroke::new(1.7, Color32::WHITE);
+    let color = if muted { Color32::WHITE } else { VOICE_INK };
+    let ink = Stroke::new(1.7, color);
     paint.rect_filled(
         Rect::from_center_size(center - vec2(0., 3.), vec2(6.5, 11.)),
         4.,
-        Color32::WHITE,
+        color,
     );
     let arc = (0..=16)
         .map(|i| {
@@ -894,7 +900,7 @@ fn voice_button(ui: &mut egui::Ui, center: Pos2, voice: u8) -> bool {
 }
 
 fn paint_voice_icon(paint: &egui::Painter, center: Pos2) {
-    let ink = Stroke::new(1.7_f32, Color32::WHITE);
+    let ink = Stroke::new(1.7_f32, VOICE_INK);
     let arc = |middle: Pos2, radius: f32, from: f32, to: f32| {
         let points = (0..=12)
             .map(|i| {
@@ -934,7 +940,17 @@ fn log_badge(ui: &mut egui::Ui, center: Pos2, is_on: bool) {
     ui.interact(rect, ui.id().with("log"), egui::Sense::hover())
         .on_hover_text(explanation);
     let paint = ui.painter();
-    paint.rect_filled(rect, 11., Color32::from_black_alpha(116));
+    let (background, dot, ink) = if cfg!(windows) {
+        let marker = if is_on {
+            dot
+        } else {
+            Color32::from_rgb(112, 135, 165)
+        };
+        (Color32::from_white_alpha(200), marker, VOICE_INK)
+    } else {
+        (Color32::from_black_alpha(116), dot, ink)
+    };
+    paint.rect_filled(rect, 11., background);
     paint.circle_filled(rect.left_center() + vec2(10., 0.), 3.5, dot);
     paint.text(
         rect.left_center() + vec2(18., 0.),
@@ -950,7 +966,7 @@ fn log_badge(ui: &mut egui::Ui, center: Pos2, is_on: bool) {
 fn paint_light_field(
     ui: &egui::Ui,
     rect: Rect,
-    (tint, rate, intensity): (Color32, f32, f32),
+    (accent, rate, intensity): (Color32, f32, f32),
     radius: f32,
     [columns, rows]: [u32; 2],
     opacity: u8,
@@ -980,21 +996,33 @@ fn paint_light_field(
             let spread = 0.125 + 0.046 * a + 0.036 * b + intensity * (0.17 + 0.22 * a + 0.08 * b);
             let glow = (-((1. - y) / spread).powi(2)).exp();
             let haze = y.powi(2) * (0.72 + 0.28 * b);
-            let cyan = (-((x - 0.48 - 0.14 * t.sin()) * 5.).powi(2)).exp();
-            let violet = x.powi(3);
-            let channel = |base: f32, ambient: f32, light: f32, accent: u8| {
-                (base
-                    + ambient * haze
-                    + glow
-                        * (0.68 + 0.65 * intensity)
-                        * (light * (0.76 + 0.24 * b) + accent as f32 * 0.09)) as u8
+            let color = if cfg!(windows) {
+                let sky = Color32::from_rgb(66, 144, 230)
+                    .lerp_to_gamma(Color32::from_rgb(152, 209, 250), a * 0.72)
+                    .lerp_to_gamma(accent, 0.08);
+                let cloud = (haze * 0.25 + glow * (0.47 + 0.26 * intensity)).min(1.);
+                let mist = (-((1. - y) / (spread * 0.64)).powi(2)).exp() * b * 0.42;
+                Color32::from_rgb(248, 252, 255)
+                    .lerp_to_gamma(sky, cloud)
+                    .lerp_to_gamma(Color32::WHITE, mist)
+            } else {
+                let cyan = (-((x - 0.48 - 0.14 * t.sin()) * 5.).powi(2)).exp();
+                let violet = x.powi(3);
+                let channel = |base: f32, ambient: f32, light: f32, tint: u8| {
+                    (base
+                        + ambient * haze
+                        + glow
+                            * (0.68 + 0.65 * intensity)
+                            * (light * (0.76 + 0.24 * b) + tint as f32 * 0.09))
+                        as u8
+                };
+                Color32::from_rgb(
+                    channel(17., 17. + 24. * violet, 41. + 101. * violet, accent.r()),
+                    channel(18., 38., 80. + 57. * cyan - 24. * violet, accent.g()),
+                    channel(22., 65., 148. + 16. * a, accent.b()),
+                )
             };
-            let c = Color32::from_rgba_unmultiplied(
-                channel(17., 17. + 24. * violet, 41. + 101. * violet, tint.r()),
-                channel(18., 38., 80. + 57. * cyan - 24. * violet, tint.g()),
-                channel(22., 65., 148. + 16. * a, tint.b()),
-                opacity,
-            );
+            let c = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), opacity);
             mesh.colored_vertex(
                 rect.min + vec2(inset + x * (rect.width() - 2. * inset), y * rect.height()),
                 c,
@@ -1055,7 +1083,7 @@ fn card(
 pub(crate) fn selector(ui: &mut egui::Ui, rect: Rect, id: u8) -> Option<u8> {
     let horizontal_scale = (rect.width() / 328.).min(1.);
     let p = ui.painter().clone();
-    let white = Color32::WHITE;
+    let ink = VOICE_INK;
     let at = |x: f32, y: f32| rect.min + vec2(x * rect.width(), y * rect.height());
     let mut next = None;
     for (dir, label) in [(-1.0, "Previous voice"), (1.0, "Next voice")] {
@@ -1069,12 +1097,12 @@ pub(crate) fn selector(ui: &mut egui::Ui, rect: Rect, id: u8) -> Option<u8> {
             .on_hover_text(label)
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if r.hovered() {
-            p.circle_filled(center, 17., Color32::from_white_alpha(32));
+            p.circle_filled(center, 17., ink.gamma_multiply(0.13));
         }
         for dy in [-5., 5.] {
             p.line_segment(
                 [center + vec2(-dir * 2., dy), center + vec2(dir * 3., 0.)],
-                Stroke::new(2.6_f32, white),
+                Stroke::new(2.6_f32, ink),
             );
         }
         if r.clicked() {
@@ -1100,13 +1128,13 @@ pub(crate) fn selector(ui: &mut egui::Ui, rect: Rect, id: u8) -> Option<u8> {
             p.rect_filled(
                 Rect::from_center_size(center, vec2(22. * horizontal_scale, 7.)),
                 4.,
-                white,
+                ink,
             );
         } else {
             p.circle_filled(
                 center,
                 if r.hovered() { 4. } else { 2.8 },
-                Color32::from_white_alpha(185),
+                ink.gamma_multiply(0.73),
             );
         }
         x += w;

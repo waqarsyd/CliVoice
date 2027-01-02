@@ -11,8 +11,8 @@ use windows::Win32::{
 };
 
 use super::{
-    Activity, CaptureState, PickerAction, Shown, log_badge, paint_light_field, paint_microphone,
-    paint_voice_icon, picker_status, selector,
+    Activity, CaptureState, PickerAction, Shown, VOICE_INK, log_badge, paint_light_field,
+    paint_microphone, paint_voice_icon, picker_status, selector,
 };
 
 pub(super) const ORB: f32 = 60.;
@@ -22,6 +22,7 @@ const PICKER_PANEL: f32 = 123.;
 const EDGE_INSET: f32 = 12.;
 const FRAME: Duration = Duration::from_millis(16);
 const MUTE_COLOR: Color32 = Color32::from_rgb(205, 53, 73);
+const SKY_EDGE: Color32 = Color32::from_rgb(74, 132, 193);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Edge {
@@ -237,13 +238,29 @@ impl Compact {
             shown.activity
         }
         .style();
+        let tint = if muted { tint } else { SKY_EDGE };
         let status = if view.error && view.picker.is_none() {
             "Control unavailable"
         } else {
             status
         };
-        let level = shown.level.max(crate::audio::output_level()) as f32 / 31.;
-        paint_light_field(ui, surface, (tint, rate, level), radius, [30, 16], 239);
+        let level = if muted {
+            0
+        } else {
+            match shown.activity {
+                Activity::Hearing => shown.level,
+                Activity::Speaking => shown.level.max(crate::audio::output_level()),
+                _ => 0,
+            }
+        };
+        paint_light_field(
+            ui,
+            surface,
+            (tint, rate, f32::from(level) / 31.),
+            radius,
+            [30, 16],
+            239,
+        );
         ui.painter().rect_stroke(
             surface,
             radius,
@@ -317,7 +334,7 @@ impl Compact {
         let start = surface.left() + if edge == Edge::Left { diameter } else { 0. };
         let slot = (surface.width() - diameter) / 4.;
         let at = |index: f32| Pos2::new(start + slot * (index + 0.5), center.y);
-        let ink = Stroke::new(1.65, Color32::WHITE);
+        let ink = Stroke::new(1.65, VOICE_INK);
         if !self.only_picker {
             let at_options = at(0.);
             let options = control(ui, "options", at_options, "Voice options", None);
@@ -416,7 +433,7 @@ fn draw_options(ui: &mut egui::Ui, panel: Rect, status: &str, log: bool) {
         egui::Align2::CENTER_CENTER,
         status,
         FontId::proportional(19.),
-        Color32::WHITE,
+        VOICE_INK,
     );
     log_badge(ui, top + vec2(0., 45.), log);
 }
@@ -439,18 +456,18 @@ fn draw_picker(
         );
     };
     let title = format!("Voice {}", picker.browsing);
-    text(14., &title, 17., Color32::WHITE);
+    text(14., &title, 17., VOICE_INK);
     text(
         33.,
         picker_status(picker, shown.preview, error),
         12.,
-        Color32::LIGHT_GRAY,
+        Color32::from_rgb(56, 79, 107),
     );
     let choices = Rect::from_min_size(panel.left_top() + vec2(0., 4.), vec2(panel.width(), 70.));
     let preview = selector(ui, choices, picker.browsing);
     let button = |label| {
-        egui::Button::new(egui::RichText::new(label).size(13.).color(Color32::WHITE))
-            .fill(Color32::from_white_alpha(32))
+        egui::Button::new(egui::RichText::new(label).size(13.).color(VOICE_INK))
+            .fill(Color32::from_white_alpha(200))
             .corner_radius(14.)
     };
     let back = ui.put(
@@ -480,15 +497,12 @@ fn control(ui: &mut egui::Ui, id: &str, center: Pos2, label: &str, color: Option
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(label);
     button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-    let background =
-        color.unwrap_or_else(|| Color32::from_white_alpha(if button.hovered() { 54 } else { 27 }));
+    let background = color
+        .unwrap_or_else(|| Color32::from_white_alpha(if button.hovered() { 255 } else { 205 }));
     ui.painter().circle_filled(center, 18., background);
     if button.has_focus() {
-        ui.painter().circle_stroke(
-            center,
-            19.,
-            Stroke::new(1., Color32::from_rgb(166, 199, 255)),
-        );
+        ui.painter()
+            .circle_stroke(center, 19., Stroke::new(1., SKY_EDGE));
     }
     button.clicked()
 }
