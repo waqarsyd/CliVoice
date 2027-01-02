@@ -3,244 +3,236 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Talk to your coding agent while it works. CliVoice adds local speech recognition and spoken replies to the terminal tools you already use.">
-  <meta name="theme-color" content="#f7f8f4">
-  <title>CliVoice — Code out loud</title>
+  <meta name="description" content="Talk to your coding agent while it works, and hear it answer. CliVoice adds local speech to the terminal tools you already use.">
+  <meta name="theme-color" content="#eff8ff">
+  <title>CliVoice: code out loud</title>
+  <link rel="icon" href="assets/orb.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="styles.css">
-  <script defer src="overlay-preview.js"></script>
+  <script defer src="orb.js"></script>
+  <script defer src="voice-widget.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
+  <canvas class="sky" id="sky-cloud" aria-hidden="true"></canvas>
+  <canvas class="sky" id="sky-dots" aria-hidden="true"></canvas>
+
+  <svg class="icons" aria-hidden="true">
+    <symbol id="icon-plus" viewBox="-12 -12 24 24"><path d="M-5 0H5M0-5V5"/></symbol>
+    <symbol id="icon-close" viewBox="-12 -12 24 24"><path d="M-4.5-4.5l9 9M-4.5 4.5l9-9"/></symbol>
+    <symbol id="icon-voice" viewBox="-12 -12 24 24"><circle cx="-3" cy="-3.5" r="3.2"/><path d="M-8.8 7.5a5.8 5.8 0 0 1 11.6 0M2.9-7.63a7.2 7.2 0 0 1 0 8.26M5.51-10.15a10.8 10.8 0 0 1 0 13.3"/></symbol>
+    <symbol id="icon-speaker" viewBox="-12 -12 24 24"><path class="solid" d="M-6.8-2.8h3.6l4.6-3.7v13L-3.2 2.8h-3.6z"/><path class="waves" d="M3.64-3.42a4.2 4.2 0 0 1 0 6.84M5.39-5.86a7.2 7.2 0 0 1 0 11.72"/></symbol>
+    <symbol id="icon-microphone" viewBox="-12 -12 24 24"><rect class="solid" x="-3.25" y="-8.5" width="6.5" height="11" rx="3.25"/><path d="M6-1A6 6 0 0 1-6-1M0 5v3M-3 8h6"/></symbol>
+    <symbol id="icon-turn" viewBox="-12 -12 24 24"><path d="M-7-5H2a5 5 0 0 1 0 10h-8M-3 1l-4 4 4 4"/></symbol>
+    <symbol id="icon-moon" viewBox="-12 -12 24 24"><path d="M7.5 2.5A8 8 0 1 1-2.5-7.5 6.5 6.5 0 0 0 7.5 2.5z"/></symbol>
+    <symbol id="icon-computer" viewBox="-12 -12 24 24"><path d="M-8-7H8V4H-8zM-3 8h6M0 4v4"/></symbol>
+    <symbol id="icon-language" viewBox="-12 -12 24 24"><path d="M-9-6h10v8h-5l-3 3V2h-2zM4-2h5v7H7v3L4 5h-3"/></symbol>
+  </svg>
+
   <a class="skip-link" href="#main">Skip to content</a>
-  <header class="site-header">
+
+  <header class="site-header" id="top">
     <div class="nav-shell">
-      <a class="wordmark" href="#top" aria-label="CliVoice home">
-        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-        CliVoice
-      </a>
-      <nav class="site-nav" id="site-nav" aria-label="Main navigation">
+      <a class="wordmark" href="#top"><span class="brand-orb" aria-hidden="true"></span>CliVoice</a>
+      <nav class="site-nav" id="site-nav" aria-label="Main">
         <a href="#demo">Demo</a>
-        <a href="#features">Features</a>
+        <a href="#orb">The orb</a>
         <a href="#agents">Agents</a>
-        <a href="#setup">Setup</a>
-        <a href="#faq">FAQ</a>
+        <a href="#faq">Questions</a>
       </nav>
-      <a class="source-link" href="https://github.com/waqarsyd/CliVoice">GitHub <span aria-hidden="true">↗</span></a>
-      <button class="menu-button" type="button" aria-controls="site-nav" aria-expanded="false" hidden>
-        <span class="menu-label">Menu</span><span class="menu-icon" aria-hidden="true"></span>
-      </button>
+      <div class="nav-actions">
+        <a class="button button-outline" href="https://github.com/waqarsyd/CliVoice">GitHub</a>
+        <a class="button button-solid" href="#setup">Set up</a>
+        <button class="menu-button" type="button" aria-controls="site-nav" aria-expanded="false" aria-label="Menu" hidden><span aria-hidden="true"></span></button>
+      </div>
     </div>
-    <div class="reading-progress" aria-hidden="true"></div>
   </header>
 
   <main id="main">
-    <section class="hero" id="top" aria-labelledby="hero-title">
-      <div class="hero-intro shell">
-        <h1 id="hero-title">Code out loud<span>.</span></h1>
-        <p>Talk to your coding agent while it works.<br class="desktop-break"> Hear its replies and change course mid-task.</p>
-        <div class="hero-links">
-          <a class="primary-link" href="#setup">Set up CliVoice <span aria-hidden="true">→</span></a>
-          <a class="text-link" href="#demo">See the demo <span aria-hidden="true">↓</span></a>
-        </div>
-      </div>
-
-      <figure id="demo" class="demo shell" aria-labelledby="demo-caption">
-        <div class="demo-stage" data-demo-stage="listen">
-          <img class="stage-photo" src="assets/headphones.webp" alt="" fetchpriority="high" width="1672" height="941">
-          <div class="stage-shade" aria-hidden="true"></div>
-          <div class="terminal-demo" aria-label="Example conversation in a Codex terminal">
-            <div class="terminal-bar">
-              <span class="terminal-title"><span class="terminal-glyph" aria-hidden="true">&gt;_</span> Codex</span>
-              <span class="terminal-project">my-project</span>
-            </div>
-            <div class="terminal-body">
-              <p class="terminal-command"><span aria-hidden="true">›</span> <code>$talk</code></p>
-              <div class="terminal-message">
-                <span class="terminal-role speaker-you">You</span>
-                <p id="demo-request">Make the homepage headline shorter.</p>
-              </div>
-              <div class="terminal-message">
-                <span class="terminal-role">Codex</span>
-                <p id="demo-reply">I’ll tighten the headline and run the tests.</p>
-              </div>
-              <p class="terminal-result"><span aria-hidden="true">◆</span> <span id="demo-result">Ready for your next instruction</span></p>
-            </div>
-          </div>
-          <div class="voice-preview" role="group" aria-label="CliVoice floating window preview">
-            <canvas class="voice-glow" width="656" height="348" aria-hidden="true"></canvas>
-            <p class="voice-state" id="demo-voice-state">Listening</p>
-            <p class="voice-log"><span aria-hidden="true"></span>Log off</p>
-            <button type="button" class="voice-control voice-mic" aria-label="Mute microphone" aria-pressed="false" title="Mute microphone" hidden><span class="microphone-icon" aria-hidden="true"><i></i></span></button>
-            <button type="button" class="voice-control voice-person" aria-label="Choose voice" aria-expanded="false" aria-controls="demo-voice-picker" title="Choose voice" hidden><span class="person-icon" aria-hidden="true"><i></i></span></button>
-            <button type="button" class="voice-control voice-close" aria-label="End voice conversation preview" title="End voice conversation" hidden>×</button>
-            <button type="button" class="voice-control voice-resize" aria-label="Resize voice window preview with the arrow keys" title="Resize window" hidden></button>
-            <div class="voice-picker" id="demo-voice-picker" role="group" aria-label="Choose a voice" hidden>
-              <button type="button" class="voice-control voice-back">Back</button>
-              <button type="button" class="voice-control voice-apply">Use voice</button>
-              <p class="voice-picker-detail">Choose a voice</p>
-              <button type="button" class="voice-control voice-previous" aria-label="Previous voice">‹</button>
-              <div class="voice-dots" role="group" aria-label="Voices"></div>
-              <button type="button" class="voice-control voice-next" aria-label="Next voice">›</button>
-            </div>
-          </div>
-        </div>
-        <figcaption class="demo-caption" id="demo-caption">
-          <div class="demo-playback">
-            <button class="play-button" id="demo-play-button" type="button" hidden><span class="play-icon" aria-hidden="true"></span><span id="demo-play-label">Play demo</span></button>
-            <span>CliVoice floating window · Silent preview</span>
-          </div>
-          <div class="demo-options" role="group" aria-label="Conversation stage" hidden>
-            <button type="button" data-demo-choice="listen" aria-pressed="true">Listening</button>
-            <button type="button" data-demo-choice="work" aria-pressed="false">Agent working</button>
-            <button type="button" data-demo-choice="speak" aria-pressed="false">Agent speaking</button>
-          </div>
-          <div class="demo-progress" aria-hidden="true" hidden><span></span></div>
-          <span class="sr-only" id="demo-announcement" aria-live="polite"></span>
-        </figcaption>
-      </figure>
-    </section>
-
-    <section id="features" class="features section-pad" aria-labelledby="feature-title">
-      <div class="shell">
-        <div class="section-intro" data-reveal>
-          <h2 id="feature-title">A conversation that keeps up.</h2>
-          <p>Give an instruction, hear how it’s going, and make a correction while your agent is still working.</p>
-        </div>
-        <div class="feature-grid">
-          <article class="feature-card conversation-card" data-reveal>
-            <div class="feature-copy">
-              <h3>Change your mind mid-task.</h3>
-              <p>CliVoice keeps listening during a conversation, so you can speak up when you want the agent to change direction.</p>
-            </div>
-            <div class="message-preview" aria-label="Example spoken correction">
-              <p class="message message-user"><span class="message-label">You</span> Actually, keep the first line.</p>
-              <p class="message message-agent"><span class="message-label">Agent</span> I’ll keep it and shorten the rest.</p>
-            </div>
-          </article>
-          <article class="feature-card local-card" data-reveal>
-            <span class="privacy-icon" aria-hidden="true"></span>
-            <div class="feature-copy">
-              <h3>Your audio stays with you.</h3>
-              <p>Recognition and spoken replies run on your computer. Your coding agent receives the transcript.</p>
-            </div>
-          </article>
-          <article class="feature-card language-card" data-reveal>
-            <div class="feature-copy">
-              <h3>Speak the way you work.</h3>
-              <p>Use English, Hindi, or Hinglish in the same conversation.</p>
-            </div>
-            <div class="language-example">
-              <span>Make the button blue.</span>
-              <span lang="hi">Button को blue कर दो।</span>
-            </div>
-          </article>
-        </div>
+    <section class="hero shell" aria-labelledby="hero-title">
+      <button class="hero-orb" id="hero-orb" type="button" aria-label="Play the demo conversation" disabled><canvas aria-hidden="true"></canvas></button>
+      <h1 id="hero-title">Code out loud</h1>
+      <p class="hero-lead">Talk to your coding agent while it works. It answers aloud, and you can change course mid-task.</p>
+      <div class="hero-actions">
+        <a class="button button-solid button-large" href="#setup">Set up CliVoice</a>
+        <button class="button button-plain button-large" id="play" type="button" hidden><span class="play-icon" aria-hidden="true"></span><span id="play-label">Play the demo</span></button>
       </div>
     </section>
 
-    <section id="agents" class="compatibility section-pad shell" aria-labelledby="compatibility-title">
-      <div class="section-intro" data-reveal>
-        <h2 id="compatibility-title">Use the agent you already have.</h2>
-        <p>CliVoice connects through MCP and fits into your terminal workflow.</p>
+    <section class="demo" id="demo" aria-labelledby="demo-title">
+      <h2 class="sr-only" id="demo-title">A conversation during work</h2>
+      <div class="desktop shell" id="desktop">
+        <div class="terminal">
+          <div class="terminal-bar"><span>Claude Code</span><span>my-project</span></div>
+          <div class="terminal-body" id="transcript">
+            <p class="line-command"><span aria-hidden="true">›</span> /talk</p>
+            <p class="line-you" data-scene="0"><span>You</span> Add a dark mode switch to the settings page.</p>
+            <p class="line-agent" data-scene="1"><span>Agent</span> On it. I’m adding the switch now.</p>
+            <p class="line-work" data-scene="1">Editing settings page</p>
+            <p class="line-you" data-scene="2"><span>You</span> No wait, put it in the header.</p>
+            <p class="line-agent" data-scene="2"><span>Agent</span> Sure, header it is.</p>
+            <p class="line-work" data-scene="3">Running tests. After a quiet minute, the microphone turns off.</p>
+            <p class="line-agent" data-scene="4"><span>Agent</span> Done. It’s in the header and all the tests pass.</p>
+          </div>
+        </div>
+
+        <div class="voice" id="voice" data-edge="right" role="group" aria-label="CliVoice orb, a working preview" hidden>
+          <button class="voice-orb" type="button" aria-expanded="false" aria-controls="voice-controls" aria-label="Open voice controls">
+            <canvas aria-hidden="true"></canvas>
+            <span class="voice-badge" aria-hidden="true"><svg><use href="#icon-microphone"/></svg></span>
+          </button>
+          <div class="voice-controls" id="voice-controls" hidden>
+            <div class="voice-row">
+              <button type="button" data-control="status" aria-label="Conversation status" aria-expanded="false"><svg><use href="#icon-plus"/></svg></button>
+              <button type="button" data-control="voice" aria-label="Choose voice" aria-expanded="false"><svg><use href="#icon-voice"/></svg></button>
+              <button type="button" data-control="speaker" aria-label="Mute speaker" aria-pressed="false"><svg><use href="#icon-speaker"/></svg></button>
+              <button type="button" data-control="microphone" aria-label="Mute microphone" aria-pressed="false"><svg><use href="#icon-microphone"/></svg></button>
+              <button type="button" data-control="end" aria-label="End voice conversation"><svg><use href="#icon-close"/></svg></button>
+            </div>
+            <div class="voice-panel" data-panel="status" hidden>
+              <p class="voice-status"></p>
+              <p class="voice-log">Log off</p>
+            </div>
+            <div class="voice-panel" data-panel="voice" hidden>
+              <p class="voice-name"></p>
+              <p class="voice-hint">Choose a voice</p>
+              <div class="voice-choices">
+                <button type="button" data-step="-1" aria-label="Previous voice">‹</button>
+                <span class="voice-dots" aria-hidden="true"></span>
+                <button type="button" data-step="1" aria-label="Next voice">›</button>
+              </div>
+              <div class="voice-decide">
+                <button type="button" data-decide="back">Back</button>
+                <button type="button" data-decide="use">Use voice</button>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
-      <div class="agent-picker" data-reveal>
-        <ul class="agent-list" aria-label="Supported coding agents">
-          <li data-talk="$talk">Codex CLI</li>
-          <li data-talk="/talk">Claude Code</li>
-          <li data-talk="/talk" data-note="Wait for Gemini CLI to discover the CliVoice MCP prompts.">Gemini CLI</li>
-          <li data-talk="/talk" data-note="Wait for Qwen Code to discover the CliVoice MCP prompts.">Qwen Code</li>
-          <li data-talk="/talk">Antigravity</li>
-          <li data-talk="/talk">GitHub Copilot CLI</li>
-          <li data-talk="/talk">OpenCode</li>
+
+      <div class="scene-bar shell" id="scene-bar" hidden>
+        <div class="segments" role="group" aria-label="Part of the conversation">
+          <button type="button" data-go="0" aria-pressed="false">You ask</button>
+          <button type="button" data-go="1" aria-pressed="false">It works</button>
+          <button type="button" data-go="2" aria-pressed="false">You correct it</button>
+          <button type="button" data-go="3" aria-pressed="false">Mic rests</button>
+          <button type="button" data-go="4" aria-pressed="false">It answers</button>
+        </div>
+        <p>A silent preview. This page never uses your microphone.</p>
+      </div>
+      <p class="sr-only" id="demo-live" aria-live="polite"></p>
+    </section>
+
+    <section class="section shell" id="orb" aria-labelledby="orb-title">
+      <h2 id="orb-title">One small orb tells you everything</h2>
+      <div class="pair">
+        <article class="card orb-card">
+          <div class="orb-stage">
+            <canvas class="state-orb" id="state-orb" aria-hidden="true"></canvas>
+            <span class="state-badge" id="state-badge" aria-hidden="true" hidden><svg><use href="#icon-microphone"/></svg></span>
+          </div>
+          <div class="orb-text">
+            <h3 id="state-name">Hearing you</h3>
+            <p id="state-text">The glow rises and falls with your voice, so you can see that you’re being heard.</p>
+            <div class="segments" id="states" role="group" aria-label="Orb state" hidden>
+              <button type="button" data-state="hearing" aria-pressed="true">Hearing you</button>
+              <button type="button" data-state="speaking" aria-pressed="false">Speaking</button>
+              <button type="button" data-state="resting" aria-pressed="false">Mic off</button>
+              <button type="button" data-state="muted" aria-pressed="false">Muted</button>
+            </div>
+          </div>
+        </article>
+
+        <ul class="card rows">
+          <li><svg aria-hidden="true"><use href="#icon-voice"/></svg><div><h3>Talk while it works</h3><p>Your agent says what it’s doing and keeps going. You don’t wait for your turn.</p></div></li>
+          <li><svg aria-hidden="true"><use href="#icon-turn"/></svg><div><h3>Change your mind</h3><p>Say “no wait, make it blue.” The correction reaches your agent between its steps.</p></div></li>
+          <li><svg aria-hidden="true"><use href="#icon-moon"/></svg><div><h3>Quiet on long jobs</h3><p>After a quiet minute of long work the microphone turns off. It opens again once you’ve heard the result.</p></div></li>
+          <li><svg aria-hidden="true"><use href="#icon-computer"/></svg><div><h3>Your voice stays here</h3><p>Speech is recognised and spoken on your computer. Your agent only gets the text.</p></div></li>
+          <li><svg aria-hidden="true"><use href="#icon-language"/></svg><div><h3>Mix your languages</h3><p>English, Hindi, or both at once: <span lang="hi">Button को blue कर दो।</span></p></div></li>
         </ul>
-        <div class="agent-command" hidden>
-          <div class="agent-command-text">
-            <p>Start talking in <strong id="selected-agent">Codex CLI</strong></p>
-            <p id="selected-agent-note">After setup, open a new Codex session.</p>
-          </div>
-          <div class="agent-command-copy">
-            <code id="selected-agent-command">$talk</code>
-            <button type="button" class="copy-button" data-copy="selected-agent-command" aria-label="Copy the conversation command" hidden>Copy</button>
-          </div>
-          <span class="sr-only" id="agent-announcement" aria-live="polite"></span>
-        </div>
       </div>
     </section>
 
-    <section class="setup section-pad" id="setup" aria-labelledby="setup-title">
-      <div class="shell setup-grid">
-        <div class="setup-intro" data-reveal>
-          <h2 id="setup-title">Start talking.</h2>
-          <p>Build CliVoice from source. The installer connects supported agents and downloads about 1.2 GB of speech models on first setup.</p>
-          <p class="prerequisite">You’ll need Rust 1.91 or later and your platform’s build tools.</p>
-          <a class="text-link" href="https://github.com/waqarsyd/CliVoice/blob/master/clivoice/README.md#build">Build requirements <span aria-hidden="true">↗</span></a>
-        </div>
+    <section class="section shell" id="agents" aria-labelledby="agents-title">
+      <h2 id="agents-title">Keep the agent you already use</h2>
+      <p class="section-lead">CliVoice connects through MCP. Your agent still does all the thinking and all the work.</p>
+      <ul class="agent-list" aria-label="Supported coding agents">
+        <li data-talk="/talk">Claude Code</li>
+        <li data-talk="$talk">Codex CLI</li>
+        <li data-talk="/talk" data-note="Wait until Gemini CLI has found the CliVoice prompts.">Gemini CLI</li>
+        <li data-talk="/talk" data-note="Wait until Qwen Code has found the CliVoice prompts.">Qwen Code</li>
+        <li data-talk="/talk">Antigravity</li>
+        <li data-talk="/talk">GitHub Copilot CLI</li>
+        <li data-talk="/talk">OpenCode</li>
+      </ul>
+      <div class="talk-bar" id="talk-bar" hidden>
+        <p><strong id="talk-agent">Claude Code</strong> <span id="talk-note">After setup, open a new session and type this.</span></p>
+        <code id="talk-command">/talk</code>
+        <button class="copy" type="button" data-copy="talk-command">Copy</button>
+      </div>
+      <p class="fine-print">Claude Code and Codex have been used in real conversations. The others are set up by the same installer and still need that test.</p>
+    </section>
 
-        <div class="setup-instructions" data-reveal>
-          <div class="platform-picker" role="group" aria-label="Operating system" hidden>
-            <button type="button" data-platform="windows" aria-pressed="true" aria-controls="setup-windows">Windows</button>
-            <button type="button" data-platform="unix" aria-pressed="false" aria-controls="setup-unix">macOS / Linux</button>
-          </div>
-          <div class="platform-panel" id="setup-windows" data-platform-panel="windows">
-            <div class="code-card">
-              <div class="code-header"><span>Windows · PowerShell</span><button type="button" class="copy-button" data-copy="commands-windows" aria-label="Copy Windows commands" hidden>Copy</button></div>
-              <pre><code id="commands-windows">git clone https://github.com/waqarsyd/CliVoice.git
+    <section class="section shell" id="setup" aria-labelledby="setup-title">
+      <h2 id="setup-title">Start talking</h2>
+      <p class="section-lead">Build it once. The installer finds your agents and downloads about 1.2 GB of speech models.</p>
+      <div class="segments" id="platforms" role="group" aria-label="Operating system" hidden>
+        <button type="button" data-platform="windows" aria-pressed="true">Windows</button>
+        <button type="button" data-platform="unix" aria-pressed="false">macOS and Linux</button>
+      </div>
+      <div class="code-window" data-platform-panel="windows">
+        <div class="terminal-bar"><span>PowerShell</span><button class="copy" type="button" data-copy="commands-windows" aria-label="Copy the Windows commands" hidden>Copy</button></div>
+        <pre tabindex="0"><code id="commands-windows">git clone https://github.com/waqarsyd/CliVoice.git
 cd CliVoice\clivoice
 cargo build --locked --release
 .\target\release\clivoice.exe install</code></pre>
-            </div>
-          </div>
-          <div class="platform-panel" id="setup-unix" data-platform-panel="unix">
-            <div class="code-card">
-              <div class="code-header"><span>macOS / Linux · Terminal</span><button type="button" class="copy-button" data-copy="commands-unix" aria-label="Copy macOS and Linux commands" hidden>Copy</button></div>
-              <pre><code id="commands-unix">git clone https://github.com/waqarsyd/CliVoice.git
+      </div>
+      <div class="code-window" data-platform-panel="unix">
+        <div class="terminal-bar"><span>Terminal</span><button class="copy" type="button" data-copy="commands-unix" aria-label="Copy the macOS and Linux commands" hidden>Copy</button></div>
+        <pre tabindex="0"><code id="commands-unix">git clone https://github.com/waqarsyd/CliVoice.git
 cd CliVoice/clivoice
 cargo build --locked --release
 ./target/release/clivoice install</code></pre>
-            </div>
-            <p class="platform-note">Windows is the tested build. macOS and Linux have source build instructions.</p>
-          </div>
-          <p class="next-step">Open a fresh session and enter <code>$talk</code> in Codex or <code>/talk</code> in the other supported CLIs.</p>
-        </div>
       </div>
+      <p class="fine-print">You need Rust 1.91 or later and a C++ compiler: see the <a href="https://github.com/waqarsyd/CliVoice/blob/master/clivoice/README.md#build">build requirements</a>. Windows is the tested system. On macOS and Linux it builds and passes its automatic tests, but nobody has talked to it there yet.</p>
     </section>
 
-    <section class="faq section-pad shell" id="faq" aria-labelledby="faq-title">
-      <div class="section-intro" data-reveal><h2 id="faq-title">Common questions.</h2></div>
-      <div class="faq-list" data-reveal>
-        <details name="clivoice-faq">
-          <summary>Does CliVoice work offline?</summary>
-          <div class="faq-answer"><p>After the model download, recognition and playback run locally. Your coding agent still uses its usual connection.</p></div>
+    <section class="section shell questions" id="faq" aria-labelledby="faq-title">
+      <h2 id="faq-title">Questions</h2>
+      <div class="card faq">
+        <details name="faq">
+          <summary>Is the microphone always on?</summary>
+          <p>No. It opens when you start a conversation and closes when you say goodbye, click the × or stay silent for a few minutes. In between, the orb shows whether it’s open. Muting really closes the input.</p>
         </details>
-        <details name="clivoice-faq">
-          <summary>Can I interrupt while my agent is speaking?</summary>
-          <div class="faq-answer"><p>Voice interruption with headphones has been tested on Windows. Loudspeaker interruption with a learned voice has been tested in simulation. The coding agent receives corrections between its tool calls.</p></div>
+        <details name="faq">
+          <summary>Does it work offline?</summary>
+          <p>Hearing and speaking do, once the models are downloaded. Your coding agent still needs its usual connection.</p>
         </details>
-        <details name="clivoice-faq">
-          <summary>How do I pause or end a conversation?</summary>
-          <div class="faq-answer"><p>Use the microphone icon in the floating window to mute or resume. Say “goodbye” to end the conversation, or press Esc while the agent is listening.</p></div>
+        <details name="faq">
+          <summary>Can I interrupt it while it speaks?</summary>
+          <p>Yes, with headphones. Over loudspeakers, teach it your voice first, so that it doesn’t interrupt itself. That passed a live test on Windows laptop speakers.</p>
         </details>
-        <details name="clivoice-faq">
-          <summary>Is there a keyboard shortcut?</summary>
-          <div class="faq-answer"><p>The project’s Windows Terminal setup uses Alt+Shift+S when that keybinding is configured. You can also enter <code>$talk</code> in Codex or <code>/talk</code> in the other supported CLIs.</p></div>
+        <details name="faq">
+          <summary>Can I approve risky actions by voice?</summary>
+          <p>No. Speech never approves anything destructive. Your agent asks you on screen, as it always does.</p>
+        </details>
+        <details name="faq">
+          <summary>Does it look the same on macOS and Linux?</summary>
+          <p>Not yet. The orb is the Windows design. On macOS and Linux, a small floating card shows the same information.</p>
         </details>
       </div>
     </section>
-    <span class="sr-only" id="copy-announcement" aria-live="polite"></span>
+    <p class="sr-only" id="page-live" aria-live="polite"></p>
   </main>
 
-  <footer class="site-footer">
-    <div class="shell footer-inner">
-      <a class="wordmark" href="#top" aria-label="CliVoice home">
-        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-        CliVoice
-      </a>
-      <nav aria-label="Project links">
-        <a href="https://github.com/waqarsyd/CliVoice">GitHub <span aria-hidden="true">↗</span></a>
-        <a href="https://github.com/waqarsyd/CliVoice/blob/master/README.md">Documentation <span aria-hidden="true">↗</span></a>
-        <a href="#top">Back to top <span aria-hidden="true">↑</span></a>
-      </nav>
-    </div>
+  <footer class="site-footer shell">
+    <nav aria-label="Project">
+      <a href="https://github.com/waqarsyd/CliVoice">GitHub</a>
+      <a href="https://github.com/waqarsyd/CliVoice/blob/master/README.md">Documentation</a>
+      <a href="https://github.com/waqarsyd/CliVoice/blob/master/LICENSE">MIT licence</a>
+      <a href="#top">Back to top</a>
+    </nav>
+    <p class="footer-name" aria-hidden="true">CliVoice</p>
   </footer>
 </body>
 </html>

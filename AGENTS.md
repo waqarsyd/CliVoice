@@ -188,6 +188,13 @@ V1 is not complete until the acceptance tests in section 5 of the handover pass.
 - Passed, simulated, with a script in place of the agent: the microphone slept 60 s after the request. A spoken update, a `listen` during the work and `WorkFinished` did not wake it. The last `listen` spoke the result, then heard the user again.
 - **Not tested:** a real microphone, the window's button in this flow, and whether Claude Code and Codex call `WorkStarted` and `WorkFinished` as told.
 
+## Website redesign, 2027-01-02
+
+- The user asked for a site in the style of antigravity.google, built around the orb. Only layout ideas were taken: a sky background, a centred first screen, pill buttons and pale cards. The code, text and pictures are our own.
+- The orb on the page uses the formula of the Windows orb. It can be dragged to either side, opened, muted and closed, and shows the voice picker. The page makes no sound and never asks for the microphone.
+- Passed in Chrome on Windows, simulated input: widths from 320 to 1920 px without overflow, the whole demo, dragging, keyboard use, reduced motion, and no script errors. The page was also looked at without JavaScript.
+- **Not tested:** Firefox, Safari, a real phone and a screen reader. The site is not published.
+
 ## Name and other tools
 
 Researched on 2026-12-30; details and sources are in `docs/Name_and_Market_Report.html`.

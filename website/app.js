@@ -1,363 +1,302 @@
-const demoStages = [
-  {
-    key: 'listen',
-    duration: 3400,
-    status: 'Listening',
-    request: 'Make the homepage headline shorter.',
-    reply: 'I’ll tighten the headline and run the tests.',
-    activity: 'Ready for your next instruction',
-  },
-  {
-    key: 'work',
-    duration: 3800,
-    status: 'Agent working',
-    request: 'Actually, keep the first line.',
-    reply: 'I’ll keep it and shorten the rest.',
-    activity: 'Editing the homepage',
-  },
-  {
-    key: 'speak',
-    duration: 3500,
-    status: 'Agent speaking',
-    request: 'How did the tests go?',
-    reply: 'The headline is updated and the tests passed.',
-    activity: 'Reading the summary aloud',
-  },
+const $ = selector => document.querySelector(selector);
+const $$ = selector => [...document.querySelectorAll(selector)];
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const choose = (buttons, chosen) => buttons.forEach(button => button.setAttribute('aria-pressed', String(button === chosen)));
+
+// ---------------------------------------------------------------- The voice
+
+const level = new VoiceLevel();
+const sky = new Sky($('#sky-cloud'), $('#sky-dots'));
+const heroOrb = $('#hero-orb');
+const heroSurface = new OrbSurface(heroOrb.querySelector('canvas'));
+const voice = $('#voice');
+voice.hidden = false;
+const widget = new VoiceWidget(voice, $('#desktop'), level);
+const stateLevel = new VoiceLevel();
+const stateSurface = new OrbSurface($('#state-orb'));
+
+/** Each scene is a list of moments: until when, what the orb says, and who speaks. */
+const scenes = [
+  [[700, 'Listening'], [3300, 'Hearing you', 'user'], [4000, 'Got it']],
+  [[2400, 'Agent speaking', 'agent'], [3800, 'Agent working']],
+  [[2100, 'Hearing you', 'user'], [2600, 'Got it'], [4000, 'Agent speaking', 'agent']],
+  [[3000, 'Working · mic off']],
+  [[3000, 'Agent speaking', 'agent'], [4200, 'Listening']],
 ];
+const greeting = 1500;
+const lines = $$('#transcript [data-scene]');
+const sceneButtons = $$('[data-go]');
+const play = $('#play');
+const demoLive = $('#demo-live');
+let scene = null;
+let sceneTime = 0;
+let isPlaying = false;
+let onlyThisScene = false;
+let greetingTime = reducedMotion.matches ? greeting : 0;
+let stateTime = Infinity;
+let stateSpeaker = 'user';
+let lastFrame = 0;
+let frame = 0;
 
-const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-const demo = document.querySelector('.demo');
-const stage = document.querySelector('.demo-stage');
-const demoButtons = document.querySelectorAll('[data-demo-choice]');
-const playButton = document.querySelector('#demo-play-button');
-const playLabel = document.querySelector('#demo-play-label');
-const progress = document.querySelector('.demo-progress');
-const requestLine = document.querySelector('#demo-request');
-const replyLine = document.querySelector('#demo-reply');
-const activityLine = document.querySelector('#demo-result');
-const demoAnnouncement = document.querySelector('#demo-announcement');
-const stageStarts = [];
-let demoDuration = 0;
-
-for (const item of demoStages) {
-  stageStarts.push(demoDuration);
-  demoDuration += item.duration;
-}
-
-let currentStage = 0;
-let elapsed = 0;
-let playbackStart = 0;
-let animationFrame = 0;
-let playing = false;
-let terminalAnimation;
-const voicePreview = new CliVoicePreview(document.querySelector('.voice-preview'), {
-  pause: pauseDemo,
-  announce: message => { demoAnnouncement.textContent = message; },
-  focusPlay: () => playButton.focus({ preventScroll: true }),
-  reducedMotion,
-});
-
-function showDemoStage(index) {
-  const preview = demoStages[index];
-  currentStage = index;
-  stage.dataset.demoStage = preview.key;
-  voicePreview.setActivity(preview.key);
-  requestLine.textContent = preview.request;
-  replyLine.textContent = preview.reply;
-  activityLine.textContent = preview.activity;
-  demoAnnouncement.textContent = `${preview.status}. You said: ${preview.request} Codex replied: ${preview.reply}`;
-
-  for (const button of demoButtons) {
-    button.setAttribute('aria-pressed', String(button.dataset.demoChoice === preview.key));
-  }
-
-  terminalAnimation?.cancel();
-  if (!reducedMotion.matches) {
-    terminalAnimation = document.querySelector('.terminal-body').animate(
-      [{ opacity: 0.65, transform: 'translateY(5px)' }, { opacity: 1, transform: 'translateY(0)' }],
-      { duration: 240, easing: 'cubic-bezier(.2, .8, .2, 1)' },
-    );
+function showScene(index) {
+  scene = index;
+  sceneTime = 0;
+  choose(sceneButtons, sceneButtons[index]);
+  for (const line of lines) {
+    const step = Number(line.dataset.scene);
+    line.toggleAttribute('data-later', index !== null && step > index);
+    line.toggleAttribute('data-now', step === index);
   }
 }
 
-function updateDemoProgress() {
-  const position = reducedMotion.matches && elapsed < demoDuration ? stageStarts[currentStage] : elapsed;
-  progress.style.setProperty('--demo-progress', String(position / demoDuration));
+function moment() {
+  return scene === null ? null : scenes[scene].find(([until]) => sceneTime < until) ?? scenes[scene].at(-1);
 }
 
-function syncPlayButton() {
-  demo.toggleAttribute('data-playing', playing);
-  voicePreview.setPlaying(playing);
+function showPlay() {
+  $('#play-label').textContent = isPlaying ? 'Pause the demo' : scene === null ? 'Play the demo' : 'Resume the demo';
+  play.toggleAttribute('data-playing', isPlaying);
+  heroOrb.setAttribute('aria-label', isPlaying ? 'Pause the demo conversation' : 'Play the demo conversation');
+}
+
+function setPlaying(playing, oneScene = false) {
+  isPlaying = playing;
+  onlyThisScene = oneScene;
   if (playing) {
-    playLabel.textContent = 'Pause demo';
-  } else if (elapsed === demoDuration) {
-    playLabel.textContent = 'Replay demo';
-  } else {
-    playLabel.textContent = elapsed === 0 ? 'Play demo' : 'Resume demo';
+    greetingTime = greeting;
+    if (scene === null) showScene(0);
+    widget.reopen();
   }
+  showPlay();
+  wake();
 }
 
-function pauseDemo() {
-  playing = false;
-  cancelAnimationFrame(animationFrame);
-  syncPlayButton();
+/** How loud it is now, and whether anyone speaks at all. */
+function loudness(seconds) {
+  if (greetingTime < greeting) return speechLevel(greetingTime / 1000) * 0.8;
+  const [, , speaker] = isPlaying ? moment() : [];
+  if (speaker === 'user' && !widget.microphoneMuted || speaker === 'agent' && !widget.speakerMuted) return speechLevel(seconds);
+  return 0;
 }
 
-function playFrame(now) {
-  elapsed = Math.min(demoDuration, now - playbackStart);
-  const index = stageStarts.findLastIndex(start => elapsed >= start);
-  if (index !== currentStage) showDemoStage(index);
-  if (index === 0) {
-    const activity = elapsed >= stageStarts[1] - 550 ? 'understood' : elapsed >= 550 ? 'hear' : 'listen';
-    voicePreview.setActivity(activity);
-  }
-  voicePreview.draw(now);
-  updateDemoProgress();
-
-  if (elapsed === demoDuration) {
-    pauseDemo();
-  } else {
-    animationFrame = requestAnimationFrame(playFrame);
-  }
+function onScreen(element) {
+  const box = element.getBoundingClientRect();
+  return box.bottom > 0 && box.top < innerHeight && box.width > 0;
 }
 
-playButton.addEventListener('click', () => {
-  if (playing) {
-    pauseDemo();
+/** The voice spreads from whichever orb is in view. */
+function source() {
+  if (onScreen(heroOrb)) {
+    const box = heroOrb.getBoundingClientRect();
+    return { x: box.left + box.width / 2, y: box.top + box.height / 2, radius: box.width / 2 };
+  }
+  return !voice.hidden && onScreen(widget.orb) ? widget.center : null;
+}
+
+function draw() {
+  heroSurface.draw(level);
+  widget.draw();
+  stateSurface.draw(stateLevel);
+  sky.draw(level, source());
+}
+
+function tick(now) {
+  frame = 0;
+  const elapsed = Math.min(now - lastFrame, 80);
+  // Thirty pictures a second are enough for something this soft.
+  if (elapsed < 30) {
+    frame = requestAnimationFrame(tick);
     return;
   }
+  lastFrame = now;
 
-  if (elapsed === demoDuration) {
-    elapsed = 0;
-    showDemoStage(0);
-    updateDemoProgress();
-  }
-
-  voicePreview.reopen();
-  playing = true;
-  playbackStart = performance.now() - elapsed;
-  syncPlayButton();
-  animationFrame = requestAnimationFrame(playFrame);
-});
-
-for (const button of demoButtons) {
-  button.addEventListener('click', () => {
-    const index = demoStages.findIndex(preview => preview.key === button.dataset.demoChoice);
-    elapsed = stageStarts[index];
-    pauseDemo();
-    showDemoStage(index);
-    voicePreview.reopen();
-    updateDemoProgress();
-  });
-}
-
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden && playing) pauseDemo();
-});
-
-if ('IntersectionObserver' in window) {
-  const playbackObserver = new IntersectionObserver(([entry]) => {
-    if (!entry.isIntersecting && playing) pauseDemo();
-  });
-  playbackObserver.observe(demo);
-}
-
-playButton.hidden = false;
-progress.hidden = false;
-document.querySelector('.demo-options').hidden = false;
-
-const agentItems = document.querySelectorAll('.agent-list [data-talk]');
-const agentCommand = document.querySelector('.agent-command');
-const agentName = document.querySelector('#selected-agent');
-const agentNote = document.querySelector('#selected-agent-note');
-const talkCommand = document.querySelector('#selected-agent-command');
-const agentAnnouncement = document.querySelector('#agent-announcement');
-const agentCopy = agentCommand.querySelector('[data-copy]');
-const agentButtons = [];
-
-for (const [index, item] of agentItems.entries()) {
-  const button = document.createElement('button');
-  const name = item.textContent.trim();
-  button.type = 'button';
-  button.textContent = name;
-  button.setAttribute('aria-pressed', String(index === 0));
-  button.addEventListener('click', () => {
-    agentName.textContent = name;
-    agentNote.textContent = item.dataset.note || `Open a fresh ${name} session after setup.`;
-    talkCommand.textContent = item.dataset.talk;
-    agentCopy.textContent = 'Copy';
-    agentAnnouncement.textContent = `Start talking in ${name} with ${item.dataset.talk}.`;
-    for (const choice of agentButtons) {
-      choice.setAttribute('aria-pressed', String(choice === button));
+  if (isPlaying) {
+    sceneTime += elapsed;
+    if (sceneTime >= scenes[scene].at(-1)[0]) {
+      if (onlyThisScene) {
+        setPlaying(false);
+      } else if (scene === scenes.length - 1) {
+        showScene(null);
+        setPlaying(false);
+        widget.setStatus('Listening');
+        demoLive.textContent = 'The demo has ended.';
+      } else {
+        showScene(scene + 1);
+      }
     }
+  }
+  greetingTime += elapsed;
+  stateTime += elapsed;
+  const current = moment();
+  if (isPlaying && current[1] !== widget.status) widget.setStatus(current[1]);
+
+  level.target = reducedMotion.matches ? 0 : loudness(now / 1000);
+  level.rate = current?.[2] === 'agent' ? 6.2 : 7.8;
+  level.step(elapsed / 1000);
+  stateLevel.target = stateTime < 4200 && !reducedMotion.matches ? speechLevel(now / 1000) : 0;
+  stateLevel.rate = stateSpeaker === 'agent' ? 6.2 : 7.8;
+  stateLevel.step(elapsed / 1000);
+  sky.listen(level.value, elapsed / 1000);
+  draw();
+
+  // Stop completely once everything is still.
+  if (isPlaying || greetingTime < greeting || stateTime < 4200 || level.isMoving || stateLevel.isMoving || sky.isMoving) {
+    frame = requestAnimationFrame(tick);
+  } else {
+    sky.quiet();
+    draw();
+  }
+}
+
+function wake() {
+  if (frame || document.hidden) return;
+  lastFrame = performance.now() - 33;
+  frame = requestAnimationFrame(tick);
+}
+
+play.addEventListener('click', () => setPlaying(!isPlaying));
+heroOrb.addEventListener('click', () => setPlaying(!isPlaying));
+for (const button of sceneButtons) {
+  button.addEventListener('click', () => {
+    const index = Number(button.dataset.go);
+    showScene(index);
+    demoLive.textContent = lines.filter(line => Number(line.dataset.scene) === index).map(line => line.textContent).join(' ');
+    setPlaying(true, true);
+  });
+}
+widget.addEventListener('change', wake);
+widget.addEventListener('end', () => {
+  showScene(null);
+  setPlaying(false);
+  demoLive.textContent = 'The voice conversation has ended. Play the demo to bring the orb back.';
+  play.focus({ preventScroll: true });
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    cancelAnimationFrame(frame);
+    frame = 0;
+  } else {
+    wake();
+  }
+});
+new IntersectionObserver(entries => {
+  const visible = new Map(entries.map(entry => [entry.target, entry.isIntersecting]));
+  if (isPlaying && visible.size && !onScreen(heroOrb) && !onScreen($('#demo'))) setPlaying(false);
+}).observe($('#demo'));
+let resizing = 0;
+addEventListener('resize', () => {
+  cancelAnimationFrame(resizing);
+  resizing = requestAnimationFrame(() => {
+    for (const surface of [heroSurface, widget.surface, stateSurface, sky]) surface.resize();
+    draw();
+  });
+});
+
+heroOrb.disabled = false;
+play.hidden = false;
+$('#scene-bar').hidden = false;
+document.documentElement.toggleAttribute('data-ready', true);
+draw();
+wake();
+
+// ------------------------------------------------------- What the orb shows
+
+const states = {
+  hearing: ['Hearing you', 'The glow rises and falls with your voice, so you can see that you’re being heard.', 'user'],
+  speaking: ['Agent speaking', 'The same glow follows your agent’s voice. With headphones, speak up and it goes quiet.', 'agent'],
+  resting: ['Working · mic off', 'On a long job the microphone rests. Spoken updates still come through, and a click wakes it.'],
+  muted: ['Microphone muted', 'The input is closed until you open it again. Your agent can still talk to you.'],
+};
+const stateButtons = $$('[data-state]');
+for (const button of stateButtons) {
+  button.addEventListener('click', () => {
+    const [name, text, speaker] = states[button.dataset.state];
+    choose(stateButtons, button);
+    $('#state-name').textContent = name;
+    $('#state-text').textContent = text;
+    $('#state-badge').hidden = button.dataset.state !== 'muted';
+    $('#page-live').textContent = `${name}. ${text}`;
+    stateSpeaker = speaker;
+    stateTime = speaker ? 0 : Infinity;
+    wake();
+  });
+}
+$('#states').hidden = false;
+const stateObserver = new IntersectionObserver(([entry]) => {
+  if (!entry.isIntersecting) return;
+  stateObserver.disconnect();
+  stateTime = 0;
+  wake();
+}, { threshold: 0.6 });
+stateObserver.observe($('#state-orb'));
+
+// ------------------------------------------------------- Agents and setup
+
+const agentButtons = [];
+for (const item of $$('.agent-list li')) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = item.textContent;
+  button.addEventListener('click', () => {
+    choose(agentButtons, button);
+    $('#talk-agent').textContent = button.textContent;
+    $('#talk-command').textContent = item.dataset.talk;
+    $('#talk-note').textContent = `After setup, open a new session and type this. ${item.dataset.note ?? ''}`.trim();
+    $('#page-live').textContent = `In ${button.textContent}, type ${item.dataset.talk}.`;
   });
   agentButtons.push(button);
   item.replaceChildren(button);
 }
+choose(agentButtons, agentButtons[0]);
+$('#talk-bar').hidden = false;
 
-agentCommand.hidden = false;
-
-const platformButtons = document.querySelectorAll('[data-platform]');
-const platformPanels = document.querySelectorAll('[data-platform-panel]');
-
-for (const button of platformButtons) {
-  button.addEventListener('click', () => {
-    for (const panel of platformPanels) {
-      panel.hidden = panel.dataset.platformPanel !== button.dataset.platform;
-    }
-
-    for (const item of platformButtons) {
-      item.setAttribute('aria-pressed', String(item === button));
-    }
-  });
+const platformButtons = $$('[data-platform]');
+function showPlatform(button) {
+  choose(platformButtons, button);
+  for (const panel of $$('[data-platform-panel]')) panel.hidden = panel.dataset.platformPanel !== button.dataset.platform;
 }
+for (const button of platformButtons) button.addEventListener('click', () => showPlatform(button));
+showPlatform(platformButtons[/Mac|Linux/.test(navigator.platform) ? 1 : 0]);
+$('#platforms').hidden = false;
 
-document.querySelector('[data-platform-panel="unix"]').hidden = true;
-document.querySelector('.platform-picker').hidden = false;
-
-async function copyText(text) {
-  if (navigator.clipboard && window.isSecureContext) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return;
-    } catch {
-      // Local file previews can restrict access to the clipboard API.
-    }
-  }
-
-  const previousFocus = document.activeElement;
-  const field = document.createElement('textarea');
-  field.value = text;
-  field.className = 'sr-only';
-  field.readOnly = true;
-  document.body.append(field);
-  field.select();
-
-  try {
-    if (!document.execCommand('copy')) {
-      throw new Error('Clipboard unavailable');
-    }
-  } finally {
-    field.remove();
-    previousFocus?.focus({ preventScroll: true });
-  }
-}
-
-const copyAnnouncement = document.querySelector('#copy-announcement');
-
-for (const button of document.querySelectorAll('[data-copy]')) {
-  const commands = document.getElementById(button.dataset.copy);
-  let resetLabel;
-
+for (const button of $$('[data-copy]')) {
+  const code = document.getElementById(button.dataset.copy);
+  let reset = 0;
   button.hidden = false;
   button.addEventListener('click', async () => {
-    clearTimeout(resetLabel);
-
+    clearTimeout(reset);
     try {
-      await copyText(commands.textContent);
+      await navigator.clipboard.writeText(code.textContent);
       button.textContent = 'Copied';
-      copyAnnouncement.textContent = 'Setup commands copied.';
     } catch {
-      const range = document.createRange();
-      range.selectNodeContents(commands);
-      const selection = window.getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
+      // Without permission, select the text so that it can be copied by hand.
+      getSelection().selectAllChildren(code);
       button.textContent = 'Selected';
-      copyAnnouncement.textContent = 'Setup commands selected. Use your keyboard shortcut to copy them.';
     }
-
-    resetLabel = setTimeout(() => {
-      button.textContent = 'Copy';
-      copyAnnouncement.textContent = '';
-    }, 2200);
+    $('#page-live').textContent = button.textContent;
+    reset = setTimeout(() => { button.textContent = 'Copy'; }, 2000);
   });
 }
 
-const header = document.querySelector('.site-header');
-const navigation = document.querySelector('.site-nav');
-const menuButton = document.querySelector('.menu-button');
-const menuLabel = menuButton.querySelector('.menu-label');
-const mobileNavigation = window.matchMedia('(max-width: 640px)');
+// --------------------------------------------------------------- The header
 
-function setMenuOpen(open) {
-  header.dataset.menu = open ? 'open' : 'closed';
-  menuButton.setAttribute('aria-expanded', String(open));
-  menuLabel.textContent = open ? 'Close' : 'Menu';
+const header = $('.site-header');
+const menu = $('.menu-button');
+function openMenu(isOpen) {
+  header.toggleAttribute('data-open', isOpen);
+  menu.setAttribute('aria-expanded', String(isOpen));
 }
-
-menuButton.addEventListener('click', () => setMenuOpen(header.dataset.menu !== 'open'));
-navigation.addEventListener('click', event => {
-  if (event.target.closest('a')) setMenuOpen(false);
-});
-document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && header.dataset.menu === 'open') {
-    setMenuOpen(false);
-    menuButton.focus();
-  }
+menu.hidden = false;
+menu.addEventListener('click', () => openMenu(!header.hasAttribute('data-open')));
+$('.site-nav').addEventListener('click', () => openMenu(false));
+addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || !header.hasAttribute('data-open')) return;
+  openMenu(false);
+  menu.focus();
 });
 document.addEventListener('pointerdown', event => {
-  if (header.dataset.menu === 'open' && !header.contains(event.target)) setMenuOpen(false);
+  if (!header.contains(event.target)) openMenu(false);
 });
-mobileNavigation.addEventListener('change', () => setMenuOpen(false));
-setMenuOpen(false);
-menuButton.hidden = false;
-
-const chapterLinks = [...navigation.querySelectorAll('a')];
-const chapters = chapterLinks.map(link => document.getElementById(link.hash.slice(1)));
-let activeChapter = -1;
-let scrollFrame = 0;
-
-function updateScrollEffects() {
-  scrollFrame = 0;
-  const page = document.documentElement;
-  const distance = page.scrollHeight - page.clientHeight;
-  const read = distance > 0 ? Math.min(1, Math.max(0, window.scrollY / distance)) : 0;
-  const headerHeight = header.offsetHeight;
-  const chapter = chapters.findLastIndex(section => section.getBoundingClientRect().top <= headerHeight + 96);
-  header.style.setProperty('--page-progress', String(read));
-
-  if (chapter !== activeChapter) {
-    chapterLinks[activeChapter]?.removeAttribute('aria-current');
-    chapterLinks[chapter]?.setAttribute('aria-current', 'location');
-    activeChapter = chapter;
-  }
-
-  if (!reducedMotion.matches) {
-    const bounds = stage.getBoundingClientRect();
-    const offset = Math.max(-16, Math.min(16, (window.innerHeight / 2 - bounds.top - bounds.height / 2) * 0.045));
-    stage.style.setProperty('--photo-offset', `${offset}px`);
-  }
-}
-
-function scheduleScrollEffects() {
-  if (!scrollFrame) scrollFrame = requestAnimationFrame(updateScrollEffects);
-}
-
-window.addEventListener('scroll', scheduleScrollEffects, { passive: true });
-window.addEventListener('resize', scheduleScrollEffects);
-reducedMotion.addEventListener('change', () => {
-  if (reducedMotion.matches) terminalAnimation?.cancel();
-  updateDemoProgress();
-  voicePreview.draw(performance.now(), true);
-  scheduleScrollEffects();
-});
-scheduleScrollEffects();
-
-if ('IntersectionObserver' in window && !reducedMotion.matches) {
-  const revealObserver = new IntersectionObserver(entries => {
-    for (const entry of entries) {
-      if (entry.isIntersecting) {
-        entry.target.classList.remove('reveal-pending');
-        revealObserver.unobserve(entry.target);
-      }
-    }
-  }, { threshold: 0.1 });
-
-  for (const element of document.querySelectorAll('[data-reveal]')) {
-    if (element.getBoundingClientRect().top >= window.innerHeight) {
-      element.classList.add('reveal-pending');
-      revealObserver.observe(element);
-    }
-  }
-}
+const showScrolled = () => header.toggleAttribute('data-scrolled', scrollY > 12);
+addEventListener('scroll', showScrolled, { passive: true });
+showScrolled();
