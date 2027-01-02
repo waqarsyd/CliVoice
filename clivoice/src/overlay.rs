@@ -228,16 +228,16 @@ impl OverlayProcess {
             let mut byte = [0];
             while output.read_exact(&mut byte).is_ok() {
                 match byte[0] {
-                    b'M' => conversation.request_mute(true),
-                    b'U' => conversation.request_mute(false),
+                    b'M' => conversation.request_mute(session, true),
+                    b'U' => conversation.request_mute(session, false),
                     b'S' => conversation.request_speaker_mute(session, true),
                     b'L' => conversation.request_speaker_mute(session, false),
                     b'E' => {
                         conversation.end_from_window(session);
                         break;
                     }
-                    b'P' => conversation.request_preview(None),
-                    b'0'..=b'9' => conversation.request_preview(Some(byte[0] - b'0')),
+                    b'P' => conversation.request_preview(session, None),
+                    b'0'..=b'9' => conversation.request_preview(session, Some(byte[0] - b'0')),
                     _ => (),
                 }
             }

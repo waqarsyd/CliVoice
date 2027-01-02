@@ -125,8 +125,24 @@ pub fn turn(text: String) -> String {
 
 /// Whether the user has clearly not finished their sentence.
 pub fn is_hanging(text: &str) -> bool {
+    // Qwen can switch between Devanagari and Latin within a Hinglish turn.
+    const HINGLISH_CONNECTORS: &[&str] = &[
+        "लेकिन",
+        "क्योंकि",
+        "अगर",
+        "ताकि",
+        "फिर",
+        "lekin",
+        "kyunki",
+        "agar",
+        "taaki",
+        "aur",
+    ];
     let last = text.split_whitespace().next_back().map(plain);
-    last.is_some_and(|word| SMALL.contains(&word.as_str()) && !CAN_END.contains(&word.as_str()))
+    last.is_some_and(|word| {
+        HINGLISH_CONNECTORS.contains(&word.as_str())
+            || SMALL.contains(&word.as_str()) && !CAN_END.contains(&word.as_str())
+    })
 }
 
 /// Whether this only shows that the user is following, as people do while

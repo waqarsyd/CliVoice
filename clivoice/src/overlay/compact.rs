@@ -24,6 +24,7 @@ const STATUS_PANEL: f32 = 62.;
 const PICKER_PANEL: f32 = 123.;
 const EDGE_INSET: f32 = 12.;
 const FRAME: Duration = Duration::from_millis(16);
+const IDLE_FRAME: Duration = Duration::from_millis(250);
 const MUTE_COLOR: Color32 = Color32::from_rgb(193, 33, 60);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -53,11 +54,22 @@ pub(super) struct View<'a> {
     pub(super) error: bool,
 }
 
+impl Shown {
+    fn orb_level(self) -> u8 {
+        match self.activity {
+            Activity::Hearing if self.capture == CaptureState::Open => self.level,
+            Activity::Speaking | Activity::Muted if !self.speaker_muted => self.level,
+            _ => 0,
+        }
+    }
+}
+
 /// Cached per-pixel anti-aliased rounded surface for smooth, borderless edges.
 #[derive(Default)]
 struct OrbSurface {
     texture: Option<TextureHandle>,
     key: Option<([usize; 2], u32, u32, i32)>,
+    mask: Vec<OrbPixel>,
 }
 
 impl OrbSurface {
@@ -90,7 +102,13 @@ impl OrbSurface {
             (phase * 64.).round() as i32,
         );
         if self.key != Some(key) || self.texture.is_none() {
-            let image = render_orb_surface(w, h, radius * pixels, intensity, phase);
+            if self
+                .key
+                .is_none_or(|previous| (previous.0, previous.1) != (key.0, key.1))
+            {
+                self.mask = orb_mask(w, h, radius * pixels);
+            }
+            let image = render_orb_surface(w, h, &self.mask, intensity, phase);
             let options = TextureOptions::LINEAR;
             match &mut self.texture {
                 Some(handle) => handle.set(image, options),
@@ -108,16 +126,18 @@ impl OrbSurface {
                 Color32::WHITE,
             );
         }
+        if intensity > 0. && target == 0. {
+            ui.ctx().request_repaint_after(FRAME);
+        }
     }
 }
 
-fn render_orb_surface(
-    w: usize,
-    h: usize,
-    radius_px: f32,
-    intensity: f32,
-    phase: f32,
-) -> ColorImage {
+struct OrbPixel {
+    alpha: f32,
+    highlight: f32,
+}
+
+fn orb_mask(w: usize, h: usize, radius_px: f32) -> Vec<OrbPixel> {
     let margin = 1.25_f32;
     let cx = w as f32 * 0.5;
     let cy = h as f32 * 0.5;
@@ -126,22 +146,15 @@ fn render_orb_surface(
     let r = (radius_px - margin).clamp(0., half_w.min(half_h));
     let hx = (half_w - r).max(0.);
     let hy = (half_h - r).max(0.);
-    let inv_w = 1. / w as f32;
     let inv_h = 1. / h as f32;
-    let base_alpha = 0.945_f32;
-    let cloud_strength = 0.79 + 0.21 * intensity;
     let columns: Vec<_> = (0..w)
         .map(|ix| {
             let px = ix as f32 + 0.5;
             let dx = (px - cx).abs() - hx;
-            let drift = (px * inv_w * std::f32::consts::TAU - phase).sin();
-            let crest = 0.74 - intensity * (0.24 + 0.065 * drift);
-            let sky_t = 0.42 + 0.14 * drift;
-            (dx, dx.max(0.).powi(2), crest, sky_t)
+            (dx, dx.max(0.).powi(2))
         })
         .collect();
-
-    let mut pixels = vec![Color32::TRANSPARENT; w * h];
+    let mut mask = Vec::with_capacity(w * h);
     for iy in 0..h {
         let py = iy as f32 + 0.5;
         let y = py * inv_h;
@@ -149,37 +162,69 @@ fn render_orb_surface(
         let dy_pos = dy.max(0.);
         let top_factor = (1. - y).clamp(0., 1.);
         let sheen_y = top_factor * top_factor;
-        let row = iy * w;
-
-        for (ix, &(dx, dx_squared, crest, sky_t)) in columns.iter().enumerate() {
+        for &(dx, dx_squared) in &columns {
             let dist = (dx_squared + dy_pos * dy_pos).sqrt() + dx.max(dy).min(0.) - r;
-            let coverage = (0.5 - dist).clamp(0., 1.);
-            if coverage <= 0. {
+            let alpha = (0.5 - dist).clamp(0., 1.) * 0.945;
+            let highlight = if alpha > 0. {
+                (-((dist + 1.1).max(0.)) / 4.2).exp() * sheen_y * 0.28
+            } else {
+                0.
+            };
+            mask.push(OrbPixel { alpha, highlight });
+        }
+    }
+    mask
+}
+
+fn render_orb_surface(
+    w: usize,
+    h: usize,
+    mask: &[OrbPixel],
+    intensity: f32,
+    phase: f32,
+) -> ColorImage {
+    let inv_w = 1. / w as f32;
+    let inv_h = 1. / h as f32;
+    let cloud_strength = 0.79 + 0.21 * intensity;
+    let columns: Vec<_> = (0..w)
+        .map(|ix| {
+            let px = ix as f32 + 0.5;
+            let drift = (px * inv_w * std::f32::consts::TAU - phase).sin();
+            let crest = 0.74 - intensity * (0.24 + 0.065 * drift);
+            let sky_t = 0.42 + 0.14 * drift;
+            let sky = [62. + 77. * sky_t, 141. + 65. * sky_t, 232. + 18. * sky_t];
+            (crest, sky)
+        })
+        .collect();
+    let mut pixels = vec![Color32::TRANSPARENT; w * h];
+    for (iy, (row, mask)) in pixels
+        .chunks_exact_mut(w)
+        .zip(mask.chunks_exact(w))
+        .enumerate()
+    {
+        let y = (iy as f32 + 0.5) * inv_h;
+        for ((pixel, mask), &(crest, [sr, sg, sb])) in row.iter_mut().zip(mask).zip(&columns) {
+            let OrbPixel { alpha, highlight } = *mask;
+            if alpha <= 0. {
                 continue;
             }
             let depth = ((y - crest + 0.22) / 0.44).clamp(0., 1.);
             let cloud = depth * depth * (3. - 2. * depth) * cloud_strength;
 
             // Soft sky-to-azure lower cloud over a pale frosted upper surface.
-            let sr = 62. + (139. - 62.) * sky_t;
-            let sg = 141. + (206. - 141.) * sky_t;
-            let sb = 232. + (250. - 232.) * sky_t;
             let mut cr = 248. + (sr - 248.) * cloud;
             let mut cg = 252. + (sg - 252.) * cloud;
             let mut cb = 255. + (sb - 255.) * cloud;
 
-            // Delicate inner top highlight for a finished glass edge without a border.
-            let rim = (-((dist + 1.1).max(0.)) / 4.2).exp() * sheen_y * 0.28;
-            cr += (255. - cr) * rim;
-            cg += (255. - cg) * rim;
-            cb += (255. - cb) * rim;
+            cr += (255. - cr) * highlight;
+            cg += (255. - cg) * highlight;
+            cb += (255. - cb) * highlight;
 
-            let a = coverage * base_alpha;
-            pixels[row + ix] = Color32::from_rgba_premultiplied(
-                (cr * a).round() as u8,
-                (cg * a).round() as u8,
-                (cb * a).round() as u8,
-                (a * 255.).round() as u8,
+            *pixel = Color32::from_rgba_premultiplied(
+                (cr * alpha).round() as u8,
+                (cg * alpha).round() as u8,
+                (cb * alpha).round() as u8,
+                (alpha * 255.).round() as u8,
             );
         }
     }
@@ -345,18 +390,12 @@ impl Compact {
         );
         let position = clamp_to_screen(position - offset, size, screen, 0.);
         set_window(ctx, Rect::from_min_size(position, size));
-        let active =
-            shown.level > 0 || matches!(shown.activity, Activity::Hearing | Activity::Speaking);
+        let active = shown.orb_level() > 0;
         let moving =
             self.snapping || horizontal > 0. && horizontal < 1. || (vertical - panel).abs() > 0.1;
-        let delay = if active || moving {
-            FRAME
-        } else if shown.capture == CaptureState::Muted && !expanded {
-            Duration::from_millis(250)
-        } else {
-            Duration::from_millis(33)
-        };
-        ctx.request_repaint_after(delay);
+        // Pipe updates wake the window immediately. The idle tick checks the
+        // work area and handles picker requests from other CliVoice processes.
+        ctx.request_repaint_after(if active || moving { FRAME } else { IDLE_FRAME });
         action
     }
 
@@ -396,17 +435,17 @@ impl Compact {
             shown.activity
         }
         .style();
-        let status = if shown.capture == CaptureState::Muting {
-            shown.capture.message()
-        } else if view.error && view.picker.is_none() {
+        let status = if view.error && view.picker.is_none() {
             "Control unavailable"
         } else {
-            status
-        };
-        let level = match shown.activity {
-            Activity::Hearing if !muted => shown.level,
-            Activity::Speaking | Activity::Muted if !speaker_muted => shown.level,
-            _ => 0,
+            match shown.capture {
+                CaptureState::Opening => "Opening microphone",
+                CaptureState::Muting => "Muting microphone",
+                CaptureState::Closing => "Closing microphone",
+                CaptureState::Unavailable => "Microphone unavailable",
+                CaptureState::PreviewPaused => "Microphone paused",
+                _ => status,
+            }
         };
         let controls = controls_rect(
             surface,
@@ -419,8 +458,13 @@ impl Compact {
             },
         );
         let glow = if self.only_picker { surface } else { orb };
-        self.surface
-            .paint(ui, glow, orb_size / 2., rate, f32::from(level) / 31.);
+        self.surface.paint(
+            ui,
+            glow,
+            orb_size / 2.,
+            rate,
+            f32::from(shown.orb_level()) / 31.,
+        );
         if !self.only_picker && controls.width() > 0. {
             ui.painter().rect_filled(
                 controls,
@@ -429,7 +473,9 @@ impl Compact {
             );
         }
 
-        let orb_label = if self.expanded.is_some() {
+        let orb_label = if self.only_picker {
+            "Drag to move voice picker"
+        } else if self.expanded.is_some() {
             "Collapse voice controls"
         } else {
             "Open voice controls"
@@ -439,20 +485,26 @@ impl Compact {
             .interact(
                 orb.shrink(1.),
                 ui.id().with("voice-orb"),
-                egui::Sense::click_and_drag(),
+                if self.only_picker {
+                    egui::Sense::drag()
+                } else {
+                    egui::Sense::click_and_drag()
+                },
             )
             .on_hover_cursor(egui::CursorIcon::Grab)
             .on_hover_text(format!(
                 "{status}{speaker_note}\n{}\n{orb_label}",
                 if shown.log { "Log on" } else { "Log off" }
             ));
-        orb_button.widget_info(|| {
-            egui::WidgetInfo::labeled(
-                egui::WidgetType::Button,
-                true,
-                format!("{orb_label}. {status}{speaker_note}"),
-            )
-        });
+        if !self.only_picker {
+            orb_button.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::Button,
+                    true,
+                    format!("{orb_label}. {status}{speaker_note}"),
+                )
+            });
+        }
         if muted && speaker_muted {
             ui.painter().circle_filled(center, 14.5, MUTE_COLOR);
             paint_microphone(ui.painter(), center, true, MUTE_COLOR);
@@ -501,7 +553,7 @@ impl Compact {
         let ink = Stroke::new(1.65, VOICE_INK);
         if !self.only_picker {
             let at_options = at(0.);
-            let options = control(ui, "options", at_options, "Voice options", None);
+            let options = control(ui, "options", at_options, "Conversation status", None);
             ui.painter()
                 .line_segment([at_options - vec2(5., 0.), at_options + vec2(5., 0.)], ink);
             ui.painter()
@@ -676,13 +728,15 @@ fn control(ui: &mut egui::Ui, id: &str, center: Pos2, label: &str, color: Option
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(label);
     button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-    let background = color.unwrap_or_else(|| {
-        Color32::from_white_alpha(if button.hovered() || button.has_focus() {
-            255
+    let background = if button.has_focus() {
+        if color.is_some() {
+            Color32::from_rgb(131, 20, 44)
         } else {
-            205
-        })
-    });
+            Color32::from_rgb(170, 193, 227)
+        }
+    } else {
+        color.unwrap_or_else(|| Color32::from_white_alpha(if button.hovered() { 255 } else { 205 }))
+    };
     ui.painter().circle_filled(center, 18., background);
     button.clicked()
 }
@@ -926,7 +980,8 @@ mod tests {
 
     #[test]
     fn orb_surface_has_smooth_transparent_corners_and_opaque_center() {
-        let image = render_orb_surface(90, 90, 45., 0., 0.);
+        let mask = orb_mask(90, 90, 45.);
+        let image = render_orb_surface(90, 90, &mask, 0., 0.);
         // Outside corners are completely transparent.
         assert_eq!(image.pixels[0].a(), 0);
         assert_eq!(image.pixels[89].a(), 0);

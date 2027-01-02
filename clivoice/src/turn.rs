@@ -451,6 +451,17 @@ mod tests {
         );
         assert_eq!(heard.len(), 1);
         assert_eq!(heard[0].1, said("Create a page with"));
+
+        for prompt in ["फ़ाइल खोलो लेकिन।", "Open the file kyunki."] {
+            let (heard, _) = run(
+                &[(true, 2_000), (false, 1_250), (true, 2_000), (false, 5_000)],
+                300,
+                prompt,
+            );
+            assert_eq!(heard.len(), 1, "{heard:?}");
+            assert_eq!(heard[0].1, said(prompt));
+            assert!((7_220..7_300).contains(&heard[0].0), "{heard:?}");
+        }
     }
 
     #[test]

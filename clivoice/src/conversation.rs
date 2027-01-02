@@ -269,9 +269,9 @@ pub struct Conversation {
 }
 
 impl Conversation {
-    pub(crate) fn request_preview(&self, id: Option<u8>) {
+    pub(crate) fn request_preview(&self, session: u64, id: Option<u8>) {
         let mut state = self.state();
-        if state.session_alive() {
+        if state.session == session && state.is_open && state.session_alive() {
             state.preview = id;
             state.preview_error = false;
             if let Some(preview) = &state.previewing {
@@ -295,9 +295,13 @@ impl Conversation {
         self.changed.notify_all();
     }
 
-    pub(crate) fn request_mute(&self, muted: bool) {
+    pub(crate) fn request_mute(&self, session: u64, muted: bool) {
         let mut state = self.state();
-        if state.is_open && state.session_alive() && state.mute_requested != muted {
+        if state.session == session
+            && state.is_open
+            && state.session_alive()
+            && state.mute_requested != muted
+        {
             state.mute_requested = muted;
             state.capture = if muted {
                 CaptureState::Muting
@@ -1218,7 +1222,7 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_window_ends_only_its_own_session() {
+    fn a_window_controls_only_its_own_session() {
         let speaking = CancellationToken::new();
         let preview = CancellationToken::new();
         let conversation = Arc::new(Conversation {
@@ -1239,8 +1243,13 @@ mod tests {
             shutdown: CancellationToken::new(),
             threads: Arc::default(),
         });
+        conversation.request_mute(1, true);
+        conversation.request_preview(1, Some(3));
+        conversation.request_preview(1, None);
         conversation.end_from_window(1);
         assert_eq!(conversation.capture_status(), (true, CaptureState::Open));
+        assert!(conversation.state().preview.is_none());
+        assert!(!preview.is_cancelled());
         conversation.end_from_window(2);
         let state = conversation.state();
         assert_eq!(state.activity(), None);
@@ -1290,16 +1299,16 @@ mod tests {
             audio::claim_input().is_err(),
             "a second microphone owner must be refused"
         );
-        conversation.request_preview(Some(3));
+        let session = conversation.state().session;
+        conversation.request_preview(session, Some(3));
         wait_for(&|| conversation.capture_status() == (true, CaptureState::PreviewPaused));
-        conversation.request_mute(true);
+        conversation.request_mute(session, true);
         wait_for(&|| conversation.capture_status() == (true, CaptureState::Muted));
-        conversation.request_preview(None);
+        conversation.request_preview(session, None);
         wait_for(&|| conversation.state().previewing.is_none());
         assert_eq!(conversation.capture_status(), (true, CaptureState::Muted));
-        conversation.request_mute(false);
+        conversation.request_mute(session, false);
         wait_for(&|| conversation.capture_status() == (true, CaptureState::Open));
-        let session = conversation.state().session;
         conversation.end_from_window(session);
         assert!(
             listening

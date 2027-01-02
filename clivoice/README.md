@@ -47,12 +47,13 @@ claude mcp add --scope user clivoice -e CLIVOICE_LANGUAGES=en,hi -- /path/to/cli
 
 Copy `agents/claude-code/talk` and `agents/log` into `~/.claude/skills/`. In a new session, type `/talk` to start a conversation or `/log` to enable development logging.
 
-- **The microphone is open during the whole conversation,** also while the agent works. It closes when you say goodbye, when you press Esc while the agent is waiting for you, when nobody has spoken for about three minutes, or two minutes after the agent last used a tool.
-- **With headphones or a headset you can interrupt** by speaking. With loudspeakers you can do so once it has learned your voice (see below), but your first word may be misheard, and this has only been tested by simulation. Before that, the microphone is ignored while the agent speaks; press Esc instead.
+- **The microphone stays open while the agent works.** Mute and voice previews pause capture. Say goodbye, cancel the waiting tool call in your terminal, or use the floating window's X to close capture. Capture also closes after about three minutes of silence or two minutes without a voice tool call.
+- **With headphones or a headset you can interrupt** by speaking. With loudspeakers, interruption requires a saved voice print (see below). It passed a live test on Windows laptop speakers. The first word can still be misheard, especially amid other voices.
 - What you say during work reaches the agent between its steps, so it can take several seconds before it reacts.
 - Ask how the work is going in your own words. The agent uses the meaning of your question to answer with its latest result and what is still in progress. The talk instructions also ask the agent to say meaningful milestones, findings and blockers aloud as they happen.
 - During a long stretch of continuous speech, CliVoice can send a marked partial transcript while it waits for a pause. The agent gets the complete turn when you finish speaking.
 - The floating window’s X ends the voice session, stops listening and speaking, and releases the audio models. Use the talk command again when you want to reopen it. The connected agent remains available for a new conversation.
+- On Windows, click the orb to open the controls. The plus shows conversation and logging status. The voice picker and the separate speaker and microphone mute buttons are in the same bar. Click the orb again or press Esc while the bar is focused to collapse it.
 
 ### If other people talk near you
 
