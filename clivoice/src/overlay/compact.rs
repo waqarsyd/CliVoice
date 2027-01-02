@@ -17,7 +17,9 @@ use super::{
 };
 
 pub(super) const ORB: f32 = 60.;
-const PILL: f32 = 292.;
+const CONTROL_GAP: f32 = 8.;
+const CONTROLS: f32 = 232.;
+const PILL: f32 = ORB + CONTROL_GAP + CONTROLS;
 const STATUS_PANEL: f32 = 62.;
 const PICKER_PANEL: f32 = 123.;
 const EDGE_INSET: f32 = 12.;
@@ -234,6 +236,14 @@ impl Compact {
         self.options = false;
     }
 
+    fn expanded_width(&self) -> f32 {
+        if self.only_picker {
+            ORB + CONTROLS
+        } else {
+            PILL
+        }
+    }
+
     pub(super) fn show(&mut self, ctx: &egui::Context, view: View<'_>) -> Option<Action> {
         self.show_on_desktop(ctx, view, work_area_at)
     }
@@ -293,7 +303,10 @@ impl Compact {
         };
         let horizontal = transition(ctx, "orb-width", expanded);
         let vertical = ctx.animate_value_with_time(egui::Id::new("orb-height"), panel, 0.22);
-        let size = vec2(egui::lerp(ORB..=PILL, horizontal), ORB + vertical) * native;
+        let size = vec2(
+            egui::lerp(ORB..=self.expanded_width(), horizontal),
+            ORB + vertical,
+        ) * native;
         let above = docked.y + (ORB + panel.max(vertical)) * native > screen.bottom();
         let corner = self.drag.unwrap_or(OrbCorner {
             edge: self.edge,
@@ -332,7 +345,8 @@ impl Compact {
         );
         let position = clamp_to_screen(position - offset, size, screen, 0.);
         set_window(ctx, Rect::from_min_size(position, size));
-        let active = matches!(shown.activity, Activity::Hearing | Activity::Speaking);
+        let active =
+            shown.level > 0 || matches!(shown.activity, Activity::Hearing | Activity::Speaking);
         let moving =
             self.snapping || horizontal > 0. && horizontal < 1. || (vertical - panel).abs() > 0.1;
         let delay = if active || moving {
@@ -367,9 +381,12 @@ impl Compact {
                 if above { size.y } else { 0. },
             );
         let surface = Rect::from_min_size(origin, size);
-        let radius = diameter.min(surface.height()) / 2.;
-        let orb = orb_corner(surface, edge, above, diameter.min(size.x).min(size.y));
-        let center = orb + Vec2::splat(diameter / 2.);
+        let orb_size = diameter.min(size.x).min(size.y);
+        let orb = Rect::from_min_size(
+            orb_corner(surface, edge, above, orb_size),
+            Vec2::splat(orb_size),
+        );
+        let center = orb.center();
         let shown = view.shown;
         let muted = matches!(shown.capture, CaptureState::Muting | CaptureState::Muted);
         let speaker_muted = shown.speaker_muted;
@@ -386,19 +403,31 @@ impl Compact {
         } else {
             status
         };
-        let level = if muted {
-            0
-        } else {
-            match shown.activity {
-                Activity::Hearing => shown.level,
-                Activity::Speaking if !speaker_muted => {
-                    shown.level.max(crate::audio::output_level())
-                }
-                _ => 0,
-            }
+        let level = match shown.activity {
+            Activity::Hearing if !muted => shown.level,
+            Activity::Speaking | Activity::Muted if !speaker_muted => shown.level,
+            _ => 0,
         };
+        let controls = controls_rect(
+            surface,
+            edge,
+            orb_size,
+            if self.only_picker {
+                0.
+            } else {
+                CONTROL_GAP * native / pixels
+            },
+        );
+        let glow = if self.only_picker { surface } else { orb };
         self.surface
-            .paint(ui, surface, radius, rate, f32::from(level) / 31.);
+            .paint(ui, glow, orb_size / 2., rate, f32::from(level) / 31.);
+        if !self.only_picker && controls.width() > 0. {
+            ui.painter().rect_filled(
+                controls,
+                (orb_size / 2.).min(controls.width() / 2.),
+                Color32::from_rgba_unmultiplied(226, 237, 250, 244),
+            );
+        }
 
         let orb_label = if self.expanded.is_some() {
             "Collapse voice controls"
@@ -406,9 +435,9 @@ impl Compact {
             "Open voice controls"
         };
         let speaker_note = if speaker_muted { "\nSpeaker muted" } else { "" };
-        let orb = ui
+        let orb_button = ui
             .interact(
-                Rect::from_center_size(center, Vec2::splat(diameter - 2.)),
+                orb.shrink(1.),
                 ui.id().with("voice-orb"),
                 egui::Sense::click_and_drag(),
             )
@@ -417,7 +446,7 @@ impl Compact {
                 "{status}{speaker_note}\n{}\n{orb_label}",
                 if shown.log { "Log on" } else { "Log off" }
             ));
-        orb.widget_info(|| {
+        orb_button.widget_info(|| {
             egui::WidgetInfo::labeled(
                 egui::WidgetType::Button,
                 true,
@@ -445,11 +474,11 @@ impl Compact {
             );
         }
 
-        if orb.drag_started() {
+        if orb_button.drag_started() {
             self.snapping = false;
             self.drag = Some(corner);
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-        } else if orb.clicked() && !self.only_picker {
+        } else if orb_button.clicked() && !self.only_picker {
             if self.expanded.is_none() {
                 self.open_controls();
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -461,13 +490,14 @@ impl Compact {
             }
             ctx.request_repaint();
         }
-        if self.expanded.is_none() || (PILL * diameter / ORB - surface.width()) * pixels > 3. {
+        if self.expanded.is_none()
+            || (self.expanded_width() * diameter / ORB - surface.width()) * pixels > 3.
+        {
             return None;
         }
 
-        let start = surface.left() + if edge == Edge::Left { diameter } else { 0. };
-        let slot = (surface.width() - diameter) / 5.;
-        let at = |index: f32| Pos2::new(start + slot * (index + 0.5), center.y);
+        let slot = controls.width() / 5.;
+        let at = |index: f32| Pos2::new(controls.left() + slot * (index + 0.5), center.y);
         let ink = Stroke::new(1.65, VOICE_INK);
         if !self.only_picker {
             let at_options = at(0.);
@@ -550,14 +580,11 @@ impl Compact {
         if panel_height > 0.
             && ((ORB + panel_height) * diameter / ORB - surface.height()) * pixels <= 3.
         {
-            let panel_y = if above {
-                surface.top()
-            } else {
-                center.y + diameter / 2.
-            };
+            let panel_top = if above { controls.top() } else { orb.bottom() };
+            let panel_rect = if self.only_picker { surface } else { controls };
             let panel = Rect::from_min_size(
-                Pos2::new(surface.left(), panel_y),
-                vec2(surface.width(), panel_height),
+                Pos2::new(panel_rect.left(), panel_top),
+                vec2(panel_rect.width(), panel_height),
             );
             if self.options {
                 draw_options(ui, panel, status, shown.log);
@@ -675,6 +702,15 @@ fn orb_corner(window: Rect, edge: Edge, above: bool, diameter: f32) -> Pos2 {
     )
 }
 
+fn controls_rect(mut window: Rect, edge: Edge, orb_size: f32, gap: f32) -> Rect {
+    let inset = (orb_size + gap).min(window.width());
+    match edge {
+        Edge::Left => window.min.x += inset,
+        Edge::Right => window.max.x -= inset,
+    }
+    window
+}
+
 fn work_area_at(center: Pos2) -> Option<Rect> {
     let point = POINT {
         x: center.x.floor() as i32,
@@ -766,6 +802,17 @@ mod tests {
         assert_eq!(
             orb_corner(panel, Edge::Right, true, ORB),
             panel.max - Vec2::splat(ORB)
+        );
+        let left_controls = controls_rect(panel, Edge::Left, ORB, CONTROL_GAP);
+        assert_eq!(left_controls.min.x, panel.min.x + ORB + CONTROL_GAP);
+        assert_eq!(left_controls.width(), CONTROLS);
+        let right_controls = controls_rect(panel, Edge::Right, ORB, CONTROL_GAP);
+        assert_eq!(right_controls.max.x, panel.max.x - ORB - CONTROL_GAP);
+        assert_eq!(right_controls.width(), CONTROLS);
+        let collapsed = Rect::from_min_size(panel.min, Vec2::splat(ORB));
+        assert_eq!(
+            controls_rect(collapsed, Edge::Left, ORB, CONTROL_GAP).width(),
+            0.
         );
     }
 
