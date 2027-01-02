@@ -14,6 +14,8 @@ voice.hidden = false;
 const widget = new VoiceWidget(voice, $('#desktop'), level);
 const stateLevel = new VoiceLevel();
 const stateSurface = new OrbSurface($('#state-orb'));
+const footerOrb = $('#footer-orb');
+const footerSurface = new OrbSurface(footerOrb);
 
 /** Each scene is a list of moments: until when, what the orb says, and who speaks. */
 const scenes = [
@@ -87,11 +89,10 @@ function onScreen(element) {
 
 /** The voice spreads from whichever orb is in view. */
 function source() {
-  if (onScreen(heroOrb)) {
-    const box = heroOrb.getBoundingClientRect();
-    return { x: box.left + box.width / 2, y: box.top + box.height / 2, radius: box.width / 2 };
-  }
-  return !voice.hidden && onScreen(widget.orb) ? widget.center : null;
+  const orb = [heroOrb, widget.orb, footerOrb].find(onScreen);
+  if (!orb) return null;
+  const box = orb.getBoundingClientRect();
+  return { x: box.left + box.width / 2, y: box.top + box.height / 2, radius: box.width / 2 };
 }
 
 /** Text that the dots must leave readable. */
@@ -101,6 +102,7 @@ function draw() {
   heroSurface.draw(level);
   widget.draw();
   stateSurface.draw(stateLevel);
+  footerSurface.draw(level);
   sky.draw(level, source(), calmText.filter(onScreen).map(text => text.getBoundingClientRect()));
 }
 
@@ -191,7 +193,7 @@ let resizing = 0;
 addEventListener('resize', () => {
   cancelAnimationFrame(resizing);
   resizing = requestAnimationFrame(() => {
-    for (const surface of [heroSurface, widget.surface, stateSurface, sky]) surface.resize();
+    for (const surface of [heroSurface, widget.surface, stateSurface, footerSurface, sky]) surface.resize();
     draw();
   });
 });
@@ -304,3 +306,25 @@ document.addEventListener('pointerdown', event => {
 const showScrolled = () => header.toggleAttribute('data-scrolled', scrollY > 12);
 addEventListener('scroll', showScrolled, { passive: true });
 showScrolled();
+
+// --------------------------------------------------------- The name at the end
+
+const footerName = $('#footer-name');
+let hasSpoken = false;
+
+/** The last letters rise with the scroll, and reach their place where the page ends. */
+function liftName() {
+  if (reducedMotion.matches) return;
+  const { top } = footerName.getBoundingClientRect();
+  const end = footerName.parentElement.getBoundingClientRect().bottom;
+  const lift = smooth(clamp(((innerHeight - top) / (end - top) - 0.3) / 0.65));
+  footerName.style.setProperty('--lift', lift.toFixed(3));
+  if (lift < 1 || hasSpoken || isPlaying) return;
+  // The orb says hello once more when it has risen.
+  hasSpoken = true;
+  greetingTime = 0;
+  wake();
+}
+addEventListener('scroll', liftName, { passive: true });
+addEventListener('resize', liftName);
+liftName();

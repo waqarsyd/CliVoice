@@ -210,11 +210,21 @@ html:not([data-ready]) body { background: linear-gradient(#f8fcff, #a9d2fa) fixe
 .faq details p { max-width: 60ch; padding-bottom: 1.5rem; color: var(--soft); }
 
 /* Footer */
-.site-footer { padding-top: clamp(6rem, 12vw, 10rem); overflow: clip; }
-.site-footer nav { display: flex; flex-wrap: wrap; justify-content: center; gap: .25rem 1.75rem; }
+.site-footer { container-type: inline-size; padding-top: clamp(8rem, 17vw, 15rem); }
+.site-footer nav { display: flex; flex-wrap: wrap; gap: .25rem 1.75rem; margin-top: clamp(1.5rem, 4vw, 3.5rem); padding: 1rem 0 1.25rem; border-top: 1px solid var(--line); }
 .site-footer a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 500; text-decoration: none; }
+.site-footer a:last-child { margin-left: auto; }
 .site-footer a:hover { text-decoration: underline; text-underline-offset: .25em; }
-.footer-name { margin: 1rem 0 0 -.05em; font-size: min(25.6vw - 1.1rem, 20.6rem); font-weight: 500; line-height: 1.02; letter-spacing: -.07em; text-align: center; user-select: none; }
+
+/* The name fills the page's width. Its last letters rise as the page ends, and the last dot is the orb. */
+.footer-name { --lift: 1; margin-left: -.03em; font-size: 28.6cqi; font-weight: 500; line-height: .8; letter-spacing: -.045em; white-space: nowrap; user-select: none; }
+.letter { position: relative; display: inline-block; }
+.dot { position: absolute; left: .125em; bottom: .61em; width: .15em; height: .15em; margin-left: -.075em; border-radius: 50%; background: currentColor; }
+.dot-orb { bottom: .6em; width: .19em; height: .19em; margin-left: -.095em; background: linear-gradient(#f8fcff 30%, #6cb0f2); box-shadow: 0 .03em .08em -.01em rgb(15 93 184 / 50%); translate: 0 calc(var(--lift) * -.13em); }
+[data-ready] .dot-orb { background: none; }
+.letter-c { translate: calc(var(--lift) * -.004em) calc(var(--lift) * -.06em); rotate: calc(var(--lift) * -4deg); }
+.letter-e { translate: calc(var(--lift) * .016em) calc(var(--lift) * -.15em); rotate: calc(var(--lift) * 6deg); }
+.dot-orb, .letter-c, .letter-e { transition: .5s cubic-bezier(.33, 1, .68, 1); transition-property: translate, rotate; }
 
 @media (max-width: 1020px) {
   .pair, .questions { grid-template-columns: 1fr; }
@@ -249,6 +259,7 @@ html:not([data-ready]) body { background: linear-gradient(#f8fcff, #a9d2fa) fixe
   .talk-bar { grid-template-columns: 1fr auto; padding: 1.125rem; border-radius: 26px; }
   .talk-bar p { grid-column: 1 / -1; }
   .code-window pre { padding: 1.25rem; font-size: .8438rem; }
+  .site-footer a:last-child { margin-left: 0; }
 }
 
 @media (prefers-reduced-motion: no-preference) {

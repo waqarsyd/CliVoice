@@ -34,11 +34,6 @@ class VoiceWidget extends EventTarget {
     this.show();
   }
 
-  get center() {
-    const box = this.orb.getBoundingClientRect();
-    return { x: box.left + box.width / 2, y: box.top + box.height / 2, radius: box.width / 2 };
-  }
-
   /** During long work the microphone rests until its button wakes it. */
   get isResting() {
     return this.status === 'Working · mic off' && !this.isWoken;
