@@ -216,8 +216,14 @@ This pass started from the installed `461c6c1` build. It covered the native Wind
 | High | Long Hinglish instructions can lose phrases, and final decoding can take several seconds after the speaker stops. Compare segment boundaries, queue delay and decoder wall time on several representative machines and opt-in speech fixtures. Score missed instructions, numbers, negations and corrections before accepting an acoustics change. |
 | High | A physical two-monitor mixed-DPI run still needs a second display. The simulated crossing and removal regression is covered. Test native drag and docking in both directions, taskbar positions and hot unplug. |
 | High | Loudspeaker interruption passed in an earlier live Windows test. The enrolled filter still needs simultaneous people, nearby television, and a separate physical mic with Bluetooth playback. Test for false interruptions and rejected user requests. |
+| Medium | The user heard a quiet reply followed by a louder one in a fresh Windows session. Compare synthesis output with the Windows playback stream during a repeat before tuning speech leveling. |
 | Medium | Measure active frame pacing and compositor load at 100–200% scaling, including an older graphics adapter. The idle redraw change has a measured CPU benefit. Active playback has no verified CPU or frame-rate improvement. |
 | Medium | The icon buttons expose egui labels. The build does not enable eframe's AccessKit integration. Windows Narrator and high-contrast mode still need verification. |
 | Medium | The plus opens status. Screen sharing and context attachment would require an agent-side context transport, source selection and visible sharing controls. |
 | Medium | The Windows ZIP is unsigned, and Linux and macOS runtime audio and desktop behavior need real-device tests. |
 | Low | GitHub Actions reports that the workflow's checkout action targets deprecated Node.js 20 and is being run with Node.js 24. Update the checkout action and recheck the release matrix. [CI run](https://github.com/waqarsyd/CliVoice/actions/runs/53302180332) |
+
+### Live speech volume follow-up, 2027-01-02
+
+- The live session ran the verified installed executable. Its log showed natural voice 7 at 1.05× speed across the replies. It records when speech is queued and which voice was used. Playback levels at the time of the report were unavailable.
+- A separate offline replay used voice 7 at 1.05× speed, eight synthesis steps, and the release's speech leveling code. Six Hinglish phrases were each generated three times. After leveling, the active speech level ranged from −23.1 to −20.3 dBFS, measured by the RMS of 50 ms windows above −40 dBFS. The replay measured digital samples before the Windows mixer. The cause of the live jump remains open. [Speech leveling](../clivoice/src/speech.rs#L242)
