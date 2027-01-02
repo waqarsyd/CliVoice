@@ -2,9 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{
-    self, Color32, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2, ViewportCommand, vec2,
-};
+use eframe::egui::{self, Color32, FontId, Pos2, Rect, Stroke, Vec2, ViewportCommand, vec2};
 use windows::Win32::{
     Foundation::POINT,
     Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
@@ -263,12 +261,6 @@ impl Compact {
             [30, 16],
             239,
         );
-        ui.painter().rect_stroke(
-            surface,
-            radius,
-            Stroke::new(if muted { 1.5 } else { 0.8 }, tint.gamma_multiply(0.8)),
-            StrokeKind::Inside,
-        );
 
         let orb_label = if self.expanded.is_some() {
             "Collapse voice controls"
@@ -293,14 +285,6 @@ impl Compact {
                 format!("{orb_label}. {status}"),
             )
         });
-        if orb.has_focus() || orb.hovered() {
-            let amount = if orb.has_focus() { 0.9 } else { 0.4 };
-            ui.painter().circle_stroke(
-                center,
-                radius - 2.,
-                Stroke::new(1., tint.gamma_multiply(amount)),
-            );
-        }
         if muted {
             ui.painter().circle_filled(center, 15., MUTE_COLOR);
             paint_microphone(ui.painter(), center, true, MUTE_COLOR);
@@ -499,13 +483,14 @@ fn control(ui: &mut egui::Ui, id: &str, center: Pos2, label: &str, color: Option
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(label);
     button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-    let background = color
-        .unwrap_or_else(|| Color32::from_white_alpha(if button.hovered() { 255 } else { 205 }));
+    let background = color.unwrap_or_else(|| {
+        Color32::from_white_alpha(if button.hovered() || button.has_focus() {
+            255
+        } else {
+            205
+        })
+    });
     ui.painter().circle_filled(center, 18., background);
-    if button.has_focus() {
-        ui.painter()
-            .circle_stroke(center, 19., Stroke::new(1., SKY_EDGE));
-    }
     button.clicked()
 }
 
