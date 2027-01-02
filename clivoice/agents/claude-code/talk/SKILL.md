@@ -39,7 +39,8 @@ For dictated drafts, turn speech into polished text with punctuation, paragraphs
 2. Show the request as you understood it in a short quote that keeps every detail and gives the user a chance to correct it. Treat it as their instruction.
 3. When you report meaningful progress on screen, also say the concrete finding, completed milestone or blocker aloud with `speak`. Say what passed, what failed or what you verified so the user can follow even away from the screen. Include those outcomes in the spoken wrap-up.
 4. Give any code, paths, lists or detail as normal text.
-5. When you are done, call `listen` with the result in `say`, and a question if there is one. Do not end your turn instead: if you do, the conversation is over and the user has to go back to typing.
+5. Before long builds, tests or multi-step edits, call `voice_hook` with `event: "WorkStarted"`. After a quiet minute the microphone then sleeps (`Working · mic off`), while `speak` still works. Call it with `event: "WorkFinished"` as soon as that work is done, before the final `listen`, which opens a sleeping microphone again once the user has heard the result. The hooks do the rest, so never call it with another event.
+6. When you are done, call `listen` with the result in `say`, and a question if there is one. Do not end your turn instead: if you do, the conversation is over and the user has to go back to typing.
 
 If it is only a question or small talk, answer straight away in the `say` of `listen`.
 

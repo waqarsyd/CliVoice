@@ -8,7 +8,7 @@ Voice for the AI coding agent you already use. You talk, the agent says what it 
 | `speak` | Says text aloud while the agent carries on working |
 | `voice_status` | Checks the microphone, speaker, voice and speech model without recording |
 | `voice_log` | Enables or disables the local text development log in the running server |
-| `voice_hook` | Lets Claude Code's hooks pass on speech during work. Other clients call it with `Stop` when ending the conversation |
+| `voice_hook` | Lets Claude Code's hooks pass on speech during work. Agents call it with `WorkStarted` and `WorkFinished` around long work, so that the microphone can sleep. Other clients also call it with `Stop` when ending the conversation |
 
 Everything runs on your computer: speech recognition with Qwen3-ASR 0.6B (30 languages, and mixtures such as Hinglish), and a natural voice with Supertonic 3 (31 languages, including English and Hindi). Audio is never uploaded or saved to disk. The transcript goes to your agent, as if you had typed it.
 
@@ -47,7 +47,7 @@ claude mcp add --scope user clivoice -e CLIVOICE_LANGUAGES=en,hi -- /path/to/cli
 
 Copy `agents/claude-code/talk` and `agents/log` into `~/.claude/skills/`. In a new session, type `/talk` to start a conversation or `/log` to enable development logging.
 
-- **The microphone stays open while the agent works.** Mute and voice previews pause capture. Say goodbye, cancel the waiting tool call in your terminal, or use the floating window's X to close capture. Capture also closes after about three minutes of silence or two minutes without a voice tool call.
+- **The microphone stays open while the agent works,** but sleeps after a quiet minute of long work (`Working · mic off`). Spoken updates continue, and you can click the microphone to talk. It opens again by itself when the agent has told you the result and waits for your answer. Mute and voice previews also pause capture. Say goodbye, cancel the waiting tool call in your terminal, or use the floating window's X to close capture. Capture also closes after about three minutes of silence or two minutes without a voice tool call.
 - **With headphones or a headset you can interrupt** by speaking. With loudspeakers, interruption requires a saved voice print (see below). It passed a live test on Windows laptop speakers. The first word can still be misheard, especially amid other voices.
 - What you say during work reaches the agent between its steps, so it can take several seconds before it reacts.
 - Ask how the work is going in your own words. The agent uses the meaning of your question to answer with its latest result and what is still in progress. The talk instructions also ask the agent to say meaningful milestones, findings and blockers aloud as they happen.

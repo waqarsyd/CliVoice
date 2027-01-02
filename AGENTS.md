@@ -180,6 +180,14 @@ V1 is not complete until the acceptance tests in section 5 of the handover pass.
 - The fresh Windows audit measured about 87% lower idle orb CPU in two paired samples. The status panel describes capture transitions, stale popup commands stay with their own session, and pauses after common Hinglish conjunctions keep the turn open. Native replay at 150% passed keyboard controls, both dock sides, independent mute, the picker and capture closure. All 60 default release tests, strict Clippy and seven audio and model checks passed. The checksum-verified build was installed at `app/clivoice.exe`. Long Hinglish accuracy and latency and physical mixed-DPI behavior remain open. [Fresh Windows audit](docs/CliVoice_Audit_2026-12-31.md#fresh-windows-audit-2027-01-02)
 - Research for long tasks is ready for review. The proposal keeps spoken updates and the orb available while releasing the mic during quiet work, with an explicit resume in the same task. It includes vendor and open-source comparisons and a test plan. The user asked to review the proposal before implementation. [Long-task voice proposal](docs/CliVoice_Long_Task_Voice_Proposal.md)
 
+## Microphone sleep fix, 2027-01-02
+
+- **After long work, the next `listen` opens a sleeping microphone again,** once the user has heard the result. The user chose this over the proposal's rule that only a tap may open it. During the work, and after a manual mute, it still takes a click.
+- Fixed: Claude Code's talk skill and the server instructions did not mention `WorkStarted`, so the microphone never slept there. After `WorkFinished`, `listen` returned at once and said that the microphone was asleep, so the user could not answer.
+- Passed: 64 default Windows release tests. Clippy gives three warnings about `f32` literals with Rust 1.101, which were there before; it was not run with CI's 1.91.1.
+- Passed, simulated, with a script in place of the agent: the microphone slept 60 s after the request. A spoken update, a `listen` during the work and `WorkFinished` did not wake it. The last `listen` spoke the result, then heard the user again.
+- **Not tested:** a real microphone, the window's button in this flow, and whether Claude Code and Codex call `WorkStarted` and `WorkFinished` as told.
+
 ## Name and other tools
 
 Researched on 2026-12-30; details and sources are in `docs/Name_and_Market_Report.html`.

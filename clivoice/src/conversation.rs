@@ -34,6 +34,8 @@ const NO_VOICE: Duration = Duration::from_secs(180);
 /// quiet time since the last accepted user turn or explicit resume, while
 /// keeping the session, orb, and speaker alive for progress updates.
 const MIC_IDLE_SLEEP: Duration = Duration::from_secs(60);
+/// What `listen` returns while the microphone sleeps.
+const ASLEEP: &str = "[The microphone is sleeping during work. If the work is done, call voice_hook with WorkFinished and then listen again, which opens the microphone. Otherwise carry on and use speak for updates. The user can tap the mic to talk now.]";
 /// Generous safety cap for active background work with no heartbeat, so an
 /// abandoned/crashed task cannot leave a zombie orb open indefinitely.
 const WORK_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(900);
@@ -238,6 +240,22 @@ impl State {
                 self.capture = CaptureState::Sleeping;
             }
         }
+    }
+
+    /// Listen again once the work is finished and the user has heard the result.
+    /// Only `listen` may do this, and a manual mute stays.
+    fn wake_mic(&mut self) -> bool {
+        if !self.mic_sleeping || self.work_active || self.is_speaking() {
+            return false;
+        }
+        let now = Instant::now();
+        self.mic_sleeping = false;
+        self.last_user_turn = Some(now);
+        self.last_voice = Some(now);
+        if self.capture == CaptureState::Sleeping {
+            self.capture = CaptureState::Opening;
+        }
+        true
     }
 
     fn touch_work_heartbeat(&mut self) {
@@ -684,10 +702,13 @@ impl Conversation {
                     "[Partial transcript. The user is still speaking. Call listen again without say and wait for the complete turn before acting.]\n{text}"
                 )));
             }
-            // Nobody answers before they have heard the question.
-            if state.capture == CaptureState::Sleeping {
-                break Ok(Ok("[Microphone is sleeping during work. Speak updates with `speak` without opening capture, or tell the user to tap the mic to resume.]".to_owned()));
+            if state.wake_mic() {
+                self.changed.notify_all();
             }
+            if state.capture == CaptureState::Sleeping && state.work_active {
+                break Ok(Ok(ASLEEP.to_owned()));
+            }
+            // Nobody answers before they have heard the question.
             if state.capture != CaptureState::Open
                 || state.is_speaking()
                 || state.is_user_speaking
@@ -701,8 +722,10 @@ impl Conversation {
             if started.elapsed() >= LONGEST_CALL {
                 break Ok(if state.mute_requested {
                     Ok("[Microphone muted. Wait silently with listen until unmuted.]".to_owned())
+                } else if state.mic_sleeping && state.work_active {
+                    Ok(ASLEEP.to_owned())
                 } else if state.mic_sleeping {
-                    Ok("[Microphone is sleeping during work. Speak updates with `speak` or ask the user to tap the mic.]".to_owned())
+                    Ok("[CliVoice is still speaking. Call listen again without say to hear the user.]".to_owned())
                 } else if state.is_user_speaking {
                     Ok("[The user is still speaking. Call listen again to hear them.]".to_owned())
                 } else {
@@ -1473,6 +1496,46 @@ mod tests {
         assert_eq!(state.capture, CaptureState::Sleeping);
         assert!(state.session_alive());
         assert!(state.is_open);
+    }
+
+    #[test]
+    fn a_sleeping_mic_wakes_after_the_work_and_the_result() {
+        let now = Instant::now();
+        let mut state = State {
+            is_open: true,
+            work_active: true,
+            mic_sleeping: true,
+            capture: CaptureState::Sleeping,
+            sign_of_life: Some(now),
+            last_work_heartbeat: Some(now),
+            last_user_turn: Some(now - MIC_IDLE_SLEEP),
+            ..State::default()
+        };
+        assert!(!state.wake_mic(), "the work is not finished");
+        state.work_active = false;
+        state.speech.push_back(("It is done.".to_owned(), None));
+        assert!(!state.wake_mic(), "the result has not been heard");
+        state.speech.clear();
+        assert!(state.wake_mic());
+        assert_eq!(state.capture, CaptureState::Opening);
+        // The next work gets its full quiet minute again.
+        state.work_active = true;
+        assert!(!state.should_sleep_mic());
+    }
+
+    #[test]
+    fn the_end_of_work_does_not_undo_a_manual_mute() {
+        let mut state = State {
+            is_open: true,
+            mic_sleeping: true,
+            mute_requested: true,
+            capture: CaptureState::Muted,
+            sign_of_life: Some(Instant::now()),
+            ..State::default()
+        };
+        assert!(state.wake_mic());
+        assert!(state.mute_requested);
+        assert_eq!(state.capture, CaptureState::Muted);
     }
 
     #[test]
