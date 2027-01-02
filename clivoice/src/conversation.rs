@@ -30,6 +30,13 @@ use crate::{
 /// case the conversation ended without it saying so.
 const SIGN_OF_LIFE: Duration = Duration::from_secs(120);
 const NO_VOICE: Duration = Duration::from_secs(180);
+/// During active background work, auto-close the OS microphone after this much
+/// quiet time since the last accepted user turn or explicit resume, while
+/// keeping the session, orb, and speaker alive for progress updates.
+const MIC_IDLE_SLEEP: Duration = Duration::from_secs(60);
+/// Generous safety cap for active background work with no heartbeat, so an
+/// abandoned/crashed task cannot leave a zombie orb open indefinitely.
+const WORK_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(900);
 /// The longest that one call may wait. Claude Code moves calls of two minutes
 /// to the background.
 const LONGEST_CALL: Duration = Duration::from_secs(110);
@@ -75,6 +82,11 @@ struct State {
     /// Whether the listening thread is running.
     is_open: bool,
     mute_requested: bool,
+    /// True when CliVoice automatically released the OS microphone during
+    /// quiet background work. Distinct from manual `mute_requested`.
+    mic_sleeping: bool,
+    /// True while the agent has confirmed long-running background work in progress.
+    work_active: bool,
     speaker_muted: bool,
     capture: CaptureState,
     /// Whether the microphone and recognition models are ready for audio.
@@ -82,7 +94,13 @@ struct State {
     /// When the agent last showed that the conversation goes on. `None` once it
     /// has ended.
     sign_of_life: Option<Instant>,
+    /// Last accepted user speech or finished playback (for legacy idle exit).
     last_voice: Option<Instant>,
+    /// Last accepted user utterance or explicit mic resume (drives `MIC_IDLE_SLEEP`).
+    /// Never refreshed by playback or agent activity.
+    last_user_turn: Option<Instant>,
+    /// Last work lifecycle/checkpoint signal (`WorkStarted`, `PostToolUse`, `speak`).
+    last_work_heartbeat: Option<Instant>,
     /// Whether the agent is waiting for the user to say something.
     is_waiting: bool,
     /// The number of the last `listen`. Only that one gets what the user says.
@@ -116,6 +134,7 @@ pub(crate) enum CaptureState {
     Closing,
     Unavailable,
     PreviewPaused,
+    Sleeping,
 }
 
 impl CaptureState {
@@ -129,6 +148,7 @@ impl CaptureState {
             Self::Closing => "The microphone is closing.",
             Self::Unavailable => "The microphone is unavailable. The input stream is closed.",
             Self::PreviewPaused => "The microphone is paused while a voice preview plays.",
+            Self::Sleeping => "The microphone is sleeping during work. Tap the mic to resume.",
         }
     }
 
@@ -141,6 +161,7 @@ impl CaptureState {
             5 => Self::Closing,
             6 => Self::Unavailable,
             7 => Self::PreviewPaused,
+            8 => Self::Sleeping,
             _ => Self::Closed,
         }
     }
@@ -180,6 +201,17 @@ impl State {
     }
 
     fn session_alive(&self) -> bool {
+        if self.sign_of_life.is_none() {
+            return false;
+        }
+        // Active background work stays alive on heartbeats even while the mic sleeps.
+        if self.work_active {
+            return self.is_user_speaking
+                || self.is_speaking()
+                || self
+                    .last_work_heartbeat
+                    .is_some_and(|last| last.elapsed() < WORK_HEARTBEAT_TIMEOUT);
+        }
         self.sign_of_life
             .is_some_and(|last| last.elapsed() < SIGN_OF_LIFE)
             && (self.is_user_speaking
@@ -187,8 +219,40 @@ impl State {
                 || self.last_voice.is_none_or(|last| last.elapsed() < NO_VOICE))
     }
 
+    fn should_sleep_mic(&self) -> bool {
+        self.work_active
+            && !self.mute_requested
+            && !self.mic_sleeping
+            && !self.is_user_speaking
+            && self
+                .last_user_turn
+                .is_some_and(|last| last.elapsed() >= MIC_IDLE_SLEEP)
+    }
+
+    fn sleep_mic(&mut self) {
+        if !self.mic_sleeping {
+            self.mic_sleeping = true;
+            self.partial = None;
+            self.loudest = None;
+            if self.is_open && !self.mute_requested && self.previewing.is_none() {
+                self.capture = CaptureState::Sleeping;
+            }
+        }
+    }
+
+    fn touch_work_heartbeat(&mut self) {
+        if self.sign_of_life.is_some() {
+            let now = Instant::now();
+            self.sign_of_life = Some(now);
+            self.last_work_heartbeat = Some(now);
+        }
+    }
+
     fn close_capture(&mut self) {
         self.sign_of_life = None;
+        self.work_active = false;
+        self.mic_sleeping = false;
+        self.last_work_heartbeat = None;
         self.partial = None;
         self.preview = None;
         if let Some(preview) = &self.previewing {
@@ -297,12 +361,17 @@ impl Conversation {
 
     pub(crate) fn request_mute(&self, session: u64, muted: bool) {
         let mut state = self.state();
-        if state.session == session
-            && state.is_open
-            && state.session_alive()
-            && state.mute_requested != muted
-        {
+        if state.session != session || !state.is_open || !state.session_alive() {
+            return;
+        }
+        // Unmuting also explicitly wakes a sleeping microphone in the same session.
+        let waking_sleep = !muted && state.mic_sleeping;
+        if state.mute_requested != muted || waking_sleep {
             state.mute_requested = muted;
+            if !muted {
+                state.mic_sleeping = false;
+                state.last_user_turn = Some(Instant::now());
+            }
             state.capture = if muted {
                 CaptureState::Muting
             } else {
@@ -563,7 +632,12 @@ impl Conversation {
         if let Some(capture_lease) = capture_lease {
             state.is_open = true;
             state.session += 1;
-            state.last_voice = Some(Instant::now());
+            let now = Instant::now();
+            state.last_voice = Some(now);
+            state.last_user_turn = Some(now);
+            state.last_work_heartbeat = None;
+            state.work_active = false;
+            state.mic_sleeping = false;
             state.mute_requested = false;
             state.capture = CaptureState::Opening;
             state.is_ready = false;
@@ -611,6 +685,9 @@ impl Conversation {
                 )));
             }
             // Nobody answers before they have heard the question.
+            if state.capture == CaptureState::Sleeping {
+                break Ok(Ok("[Microphone is sleeping during work. Speak updates with `speak` without opening capture, or tell the user to tap the mic to resume.]".to_owned()));
+            }
             if state.capture != CaptureState::Open
                 || state.is_speaking()
                 || state.is_user_speaking
@@ -624,6 +701,8 @@ impl Conversation {
             if started.elapsed() >= LONGEST_CALL {
                 break Ok(if state.mute_requested {
                     Ok("[Microphone muted. Wait silently with listen until unmuted.]".to_owned())
+                } else if state.mic_sleeping {
+                    Ok("[Microphone is sleeping during work. Speak updates with `speak` or ask the user to tap the mic.]".to_owned())
                 } else if state.is_user_speaking {
                     Ok("[The user is still speaking. Call listen again to hear them.]".to_owned())
                 } else {
@@ -642,11 +721,40 @@ impl Conversation {
         result.map_err(anyhow::Error::msg)
     }
 
+    /// Signal that confirmed long-running background work has started.
+    pub fn start_work(&self) -> Option<String> {
+        let mut state = self.state();
+        state.work_active = true;
+        state.touch_work_heartbeat();
+        self.changed.notify_all();
+        state.tell_agent("work started")
+    }
+
+    /// Signal that background work has finished; transitions back to idle exit timers.
+    pub fn finish_work(&self) -> Option<String> {
+        let mut state = self.state();
+        state.work_active = false;
+        state.last_work_heartbeat = None;
+        state.show_life();
+        state.last_voice = Some(Instant::now());
+        self.changed.notify_all();
+        state.tell_agent("work finished")
+    }
+
     /// What the user has said while the agent was working, if anything.
     pub fn news(&self) -> Option<String> {
         let mut state = self.state();
-        state.show_life();
+        state.touch_work_heartbeat();
+        if state.should_sleep_mic() {
+            state.sleep_mic();
+            self.changed.notify_all();
+        }
         state.tell_agent("the hook after a tool")
+    }
+
+    /// Whether the OS microphone is currently sleeping automatically during work.
+    pub fn is_mic_sleeping(&self) -> bool {
+        self.state().capture == CaptureState::Sleeping
     }
 
     /// End the conversation and close the microphone, unless the user has just
@@ -694,7 +802,7 @@ impl Conversation {
                     self.changed.notify_all();
                     while !matches!(
                         state.capture,
-                        CaptureState::Muted | CaptureState::PreviewPaused
+                        CaptureState::Muted | CaptureState::PreviewPaused | CaptureState::Sleeping
                     ) && state.session_alive()
                         && !cancel.is_cancelled()
                     {
@@ -775,7 +883,13 @@ impl Conversation {
             let mut state = self.state();
             state.saying = None;
             if state.is_open && result.is_ok() {
-                state.last_voice = Some(Instant::now());
+                // Playback refreshes legacy idle timer & work heartbeat, never `last_user_turn`
+                // and never wakes a sleeping/muted microphone.
+                let now = Instant::now();
+                state.last_voice = Some(now);
+                if state.work_active {
+                    state.last_work_heartbeat = Some(now);
+                }
             }
             let seconds = started.elapsed().as_secs_f32();
             match result {
@@ -826,7 +940,10 @@ impl Conversation {
 
     fn capture_wanted(&self) -> bool {
         let state = self.state();
-        state.session_alive() && !state.mute_requested && state.previewing.is_none()
+        state.session_alive()
+            && !state.mute_requested
+            && !state.mic_sleeping
+            && state.previewing.is_none()
     }
 
     /// Keep stream ownership here so mute and stop can drop it even while the
@@ -838,12 +955,17 @@ impl Conversation {
                 microphone.take();
                 return Ok(false);
             }
-            if state.mute_requested || state.previewing.is_some() {
+            if state.should_sleep_mic() {
+                state.sleep_mic();
+            }
+            if state.mute_requested || state.mic_sleeping || state.previewing.is_some() {
                 microphone.take();
                 let next = if state.mute_requested {
                     CaptureState::Muted
-                } else {
+                } else if state.previewing.is_some() {
                     CaptureState::PreviewPaused
+                } else {
+                    CaptureState::Sleeping
                 };
                 if state.capture != next {
                     state.capture = next;
@@ -1032,7 +1154,14 @@ impl Conversation {
                     .zip(turns.recent(JUDGED))
                     .is_some_and(|(who, recent)| who.is_certain(recent));
             let mut state = self.state();
-            if !state.session_alive() || state.mute_requested || state.previewing.is_some() {
+            if state.should_sleep_mic() {
+                state.sleep_mic();
+            }
+            if !state.session_alive()
+                || state.mute_requested
+                || state.mic_sleeping
+                || state.previewing.is_some()
+            {
                 continue;
             }
             let is_speaking = state.saying.is_some();
@@ -1164,7 +1293,9 @@ impl Conversation {
                     state
                         .first_transcript_ready
                         .get_or_insert_with(Instant::now);
-                    state.last_voice = Some(Instant::now());
+                    let now = Instant::now();
+                    state.last_voice = Some(now);
+                    state.last_user_turn = Some(now);
                     state.heard.push(text);
                     state.is_user_speaking = false;
                     self.changed.notify_all();
@@ -1320,5 +1451,58 @@ mod tests {
         );
         wait_for(&|| conversation.capture_status() == (false, CaptureState::Closed));
         conversation.stop();
+    }
+
+    #[test]
+    fn idle_work_sleeps_mic_without_killing_session() {
+        let now = Instant::now();
+        let mut state = State {
+            session: 1,
+            is_open: true,
+            work_active: true,
+            capture: CaptureState::Open,
+            sign_of_life: Some(now - SIGN_OF_LIFE - Duration::from_secs(5)),
+            last_voice: Some(now),
+            last_user_turn: Some(now - MIC_IDLE_SLEEP - Duration::from_secs(1)),
+            last_work_heartbeat: Some(now),
+            ..State::default()
+        };
+        assert!(state.session_alive());
+        assert!(state.should_sleep_mic());
+        state.sleep_mic();
+        assert_eq!(state.capture, CaptureState::Sleeping);
+        assert!(state.session_alive());
+        assert!(state.is_open);
+    }
+
+    #[test]
+    fn manual_mute_wins_over_sleep_and_explicit_resume_wakes() {
+        let conversation = Arc::new(Conversation {
+            state: Mutex::new(State {
+                session: 3,
+                is_open: true,
+                work_active: true,
+                mic_sleeping: true,
+                capture: CaptureState::Sleeping,
+                sign_of_life: Some(Instant::now()),
+                last_work_heartbeat: Some(Instant::now()),
+                ..State::default()
+            }),
+            changed: Condvar::new(),
+            paused: Arc::default(),
+            transcriber: Mutex::default(),
+            shutdown: CancellationToken::new(),
+            threads: Arc::default(),
+        });
+        // Explicit mute overrides auto-sleep.
+        conversation.request_mute(3, true);
+        assert_eq!(conversation.state().capture, CaptureState::Muting);
+        assert!(conversation.state().mute_requested);
+        // Explicit unmute clears both manual mute and auto-sleep.
+        conversation.request_mute(3, false);
+        let state = conversation.state();
+        assert!(!state.mute_requested && !state.mic_sleeping);
+        assert_eq!(state.capture, CaptureState::Opening);
+        assert!(state.last_user_turn.is_some());
     }
 }

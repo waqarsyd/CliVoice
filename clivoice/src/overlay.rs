@@ -99,7 +99,11 @@ impl Shown {
             level: bytes[0] >> 3,
             log: bytes[1] & 1 != 0,
             speaker_muted: bytes[1] & (1 << 6) != 0,
-            capture: CaptureState::from_byte((bytes[1] >> 3) & 7),
+            capture: if bytes[1] & (1 << 7) != 0 {
+                CaptureState::Sleeping
+            } else {
+                CaptureState::from_byte((bytes[1] >> 3) & 7)
+            },
             preview: match (bytes[1] >> 1) & 3 {
                 1 => PreviewStatus::Queued,
                 2 => PreviewStatus::Playing,
@@ -110,12 +114,18 @@ impl Shown {
     }
 
     fn bytes(self) -> [u8; 2] {
+        let (capture_bits, sleeping_bit) = if self.capture == CaptureState::Sleeping {
+            (0_u8, 1_u8 << 7)
+        } else {
+            (self.capture as u8, 0_u8)
+        };
         [
             self.activity as u8 | (self.level << 3),
             u8::from(self.log)
                 | (self.preview as u8) << 1
-                | (self.capture as u8) << 3
-                | u8::from(self.speaker_muted) << 6,
+                | capture_bits << 3
+                | u8::from(self.speaker_muted) << 6
+                | sleeping_bit,
         ]
     }
 }
@@ -456,8 +466,11 @@ impl Overlay {
             }
             Some(compact::Action::Voice(choice)) => self.pick_voice(ctx, choice),
             Some(compact::Action::ToggleMute) => {
-                let muted = matches!(shown.capture, CaptureState::Muting | CaptureState::Muted);
-                self.send_control(if muted { b'U' } else { b'M' });
+                let closed_or_muted = matches!(
+                    shown.capture,
+                    CaptureState::Muting | CaptureState::Muted | CaptureState::Sleeping
+                );
+                self.send_control(if closed_or_muted { b'U' } else { b'M' });
             }
             Some(compact::Action::ToggleSpeaker) => {
                 self.send_control(if shown.speaker_muted { b'L' } else { b'S' });
@@ -541,6 +554,7 @@ impl Overlay {
                             CaptureState::Muting => "Muting microphone",
                             CaptureState::Opening => "Starting microphone",
                             CaptureState::Closing => "Closing microphone",
+                            CaptureState::Sleeping => "Working · mic off",
                             _ => label,
                         }
                     };
@@ -556,6 +570,8 @@ impl Overlay {
                     let center = window.min + vec2(27., 26.);
                     let label = if muted {
                         "Unmute microphone"
+                    } else if capture == CaptureState::Sleeping {
+                        "Resume microphone"
                     } else if capture == CaptureState::PreviewPaused {
                         "Mute microphone · currently paused for preview"
                     } else {
@@ -1387,5 +1403,14 @@ mod tests {
             }
         }
         assert_eq!(Shown::read(&mut &[][..]), None);
+        let sleeping = Shown {
+            activity: Activity::Working,
+            level: 0,
+            log: true,
+            speaker_muted: false,
+            capture: CaptureState::Sleeping,
+            preview: PreviewStatus::Idle,
+        };
+        assert_eq!(Shown::read(&mut &sleeping.bytes()[..]), Some(sleeping));
     }
 }

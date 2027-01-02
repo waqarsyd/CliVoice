@@ -2,7 +2,7 @@
 name: talk
 description: Start a hands-free voice conversation. The user speaks, you answer aloud and do the work at the same time, until they say stop.
 disable-model-invocation: true
-allowed-tools: mcp__clivoice__listen mcp__clivoice__speak mcp__clivoice__voice_status
+allowed-tools: mcp__clivoice__listen mcp__clivoice__speak mcp__clivoice__voice_status mcp__clivoice__voice_hook
 hooks:
   PostToolUse:
     - matcher: "^(?!mcp__clivoice__).*"

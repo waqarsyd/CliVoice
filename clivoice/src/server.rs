@@ -97,8 +97,12 @@ struct HookRequest {
 
 #[derive(Deserialize, JsonSchema)]
 enum HookEvent {
-    /// The agent has used a tool, and is still working.
+    /// Confirmed long-running background work has started; enables auto mic sleep.
+    WorkStarted,
+    /// The agent has used a tool, and is still working (refreshes work heartbeat).
     PostToolUse,
+    /// Background work has finished; restores standard idle exit timers.
+    WorkFinished,
     /// The agent is about to finish its turn.
     Stop,
 }
@@ -112,7 +116,7 @@ struct VoiceServer {
 #[tool_router]
 impl VoiceServer {
     #[tool(
-        description = "Hold a voice conversation: say something if given `say`, then return the next thing the user says as text, made on this computer. Set `start` to true only on the first call after the user explicitly starts a conversation. Closing the floating window ends the conversation and requires a new explicit start. For a marked partial transcript, call listen again without say and wait for the complete turn before acting. The microphone stays open between calls so the user can speak while you work. Call this again after each turn. The microphone also closes when a call is cancelled or two minutes after you last used a voice tool."
+        description = "Hold a voice conversation: say something if given `say`, then return the next thing the user says as text, made on this computer. Set `start` to true only on the first call after the user explicitly starts a conversation. Closing the floating window ends the conversation and requires a new explicit start. For a marked partial transcript, call listen again without say and wait for the complete turn before acting. During long background work, the microphone may automatically sleep after 60 seconds of quiet while the session and speaker stay active for `speak` updates; never send Stop just because one short listen returned no speech."
     )]
     async fn listen(
         &self,
@@ -154,7 +158,11 @@ impl VoiceServer {
             .await
             .map_err(|error| error.to_string())?
             .map_err(|error| format!("{error:#}"))?;
+        let sleeping = self.conversation.is_mic_sleeping();
         Ok(match heard {
+            None if sleeping => {
+                "Being said now. The microphone is sleeping during work; do not open capture just to report progress.".to_owned()
+            }
             None => "Being said now. Carry on.".to_owned(),
             Some(heard) => format!("Being said now. {}", while_working(&heard)),
         })
@@ -208,9 +216,21 @@ impl VoiceServer {
     ) -> Result<String, String> {
         let conversation = self.conversation.clone();
         tokio::task::spawn_blocking(move || match event {
+            HookEvent::WorkStarted => conversation.start_work().map(|heard| {
+                json!({"hookSpecificOutput": {
+                    "hookEventName": "WorkStarted",
+                    "additionalContext": while_working(&heard),
+                }})
+            }),
             HookEvent::PostToolUse => conversation.news().map(|heard| {
                 json!({"hookSpecificOutput": {
                     "hookEventName": "PostToolUse",
+                    "additionalContext": while_working(&heard),
+                }})
+            }),
+            HookEvent::WorkFinished => conversation.finish_work().map(|heard| {
+                json!({"hookSpecificOutput": {
+                    "hookEventName": "WorkFinished",
                     "additionalContext": while_working(&heard),
                 }})
             }),

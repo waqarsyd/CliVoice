@@ -444,6 +444,7 @@ impl Compact {
                 CaptureState::Closing => "Closing microphone",
                 CaptureState::Unavailable => "Microphone unavailable",
                 CaptureState::PreviewPaused => "Microphone paused",
+                CaptureState::Sleeping => "Working · mic off",
                 _ => status,
             }
         };
