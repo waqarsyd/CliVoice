@@ -197,7 +197,12 @@ V1 is not complete until the acceptance tests in section 5 of the handover pass.
 - The name at the end of the page follows an idea from antigravity.google, at the user's request: its last letters rise as the page ends, and come down again on the way up. Ours has the orb as the dot of the last "i". Passed in Chrome with simulated scrolling in both directions, from 320 to 1920 px. The same checks found that "Back to top" and the logo did nothing, because they pointed to the sticky header; corrected.
 - The page stays still if the system asks for reduced motion. Windows animation effects are off on the user's PC, so there the letters are shown raised and do not move.
 - Open: the closed Windows orb looks the same while the microphone sleeps and while it listens. Only the hover text and the open controls say "mic off".
-- **Not tested:** Firefox, Safari, a real phone and a screen reader. The site is not published.
+- Published on 2027-01-02 with GitHub Pages, at https://waqarsyd.github.io/CliVoice/, at the user's request.
+- **Not tested:** Firefox, Safari, a real phone and a screen reader.
+
+## Costs
+
+- **The project stays free,** decided by the user on 2027-01-02: nothing in it may cost money, now or later. So the site uses GitHub Pages and its free address. There is no paid domain, signing certificate or speech service.
 
 ## Name and other tools
 

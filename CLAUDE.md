@@ -14,7 +14,7 @@ CliVoice: a voice capability layer for existing terminal coding agents. The deve
 - `AGENTS.md`: decisions, what has and has not been tested, and next steps. Read it first, and keep it and `clivoice/README.md` up to date.
 - `docs/Voice_Bridge_V1_Handover.docx`: mission, constraints, roadmap and acceptance tests. Its Windows-first Python plan has been replaced by the Rust version; the rest still applies.
 - `docs/CliVoice_Audit_2026-12-31.md`: the evidence behind the dated audit entries in `AGENTS.md`.
-- `website/`: the static product page, in plain HTML, CSS and JavaScript with no build step. Its demo is simulated and silent. `orb.js` repeats the drawing in `overlay/compact.rs`, and `voice-widget.js` its controls, so change them together. What the page claims must match the tests in `AGENTS.md`.
+- `website/`: the static product page, in plain HTML, CSS and JavaScript with no build step. Its demo is simulated and silent. `orb.js` repeats the drawing in `overlay/compact.rs`, and `voice-widget.js` its controls, so change them together. What the page claims must match the tests in `AGENTS.md`. Every push to `master` that changes this folder puts it online at https://waqarsyd.github.io/CliVoice/ (`.github/workflows/website.yml`), so keep only public files in it.
 - `old-prototypes/voice-mcp-poc/`: the original Python scaffold, kept only as a reference.
 - `old-prototypes/voice-web-prototype/voice-prototype.html`: a browser demo with a **simulated** agent. A UI reference, not an integration.
 

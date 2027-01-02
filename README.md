@@ -2,6 +2,8 @@
 
 Talk to your AI coding tool instead of typing. Everything for the voice tool is in this folder.
 
+Website: https://waqarsyd.github.io/CliVoice/
+
 ## Use it
 
 1. Connect your headphones or earbuds.
@@ -47,6 +49,7 @@ Say “Draft a message saying I can meet on Monday, actually Tuesday” and foll
 | `clivoice/` | The source code. Its `README.md` explains every setting, and how to build it |
 | `clivoice/agents/` | The original of the `/talk` command |
 | `docs/` | The project handover document, the report about names and similar tools, and designs for the floating window to choose from |
+| `website/` | The public website. A push to `master` publishes it |
 | `old-prototypes/` | The first Python and web page versions, kept only for reference |
 | `AGENTS.md` | Decisions, test results and next steps |
 | `CLAUDE.md` | Instructions that Claude reads by itself |
