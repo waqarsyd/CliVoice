@@ -447,11 +447,8 @@ impl Overlay {
             }
             Some(compact::Action::Voice(choice)) => self.pick_voice(ctx, choice),
             Some(compact::Action::ToggleMute) => {
-                self.send_control(if shown.capture == CaptureState::Muted {
-                    b'U'
-                } else {
-                    b'M'
-                });
+                let muted = matches!(shown.capture, CaptureState::Muting | CaptureState::Muted);
+                self.send_control(if muted { b'U' } else { b'M' });
             }
             Some(compact::Action::End) => self.close(ctx),
             None => {}
@@ -974,14 +971,24 @@ fn paint_light_field(
     let dt = ui.input(|i| i.stable_dt.min(0.08));
     let intensity = ui.ctx().data_mut(|d| {
         let value = d.get_temp_mut_or_default::<f32>(ui.id().with("envelope"));
-        let tau = if intensity > *value { 0.035 } else { 0.15 };
+        let (rise, fall) = if cfg!(windows) {
+            (0.095, 0.29)
+        } else {
+            (0.035, 0.15)
+        };
+        let tau = if intensity > *value { rise } else { fall };
         *value += (intensity - *value) * (1. - (-dt / tau).exp());
         *value
     });
     let key = ui.id().with("light phase");
     let t = ui.ctx().data_mut(|d| {
         let phase = d.get_temp_mut_or_default::<f32>(key);
-        *phase += dt * (2. + rate) * intensity;
+        let speed = if cfg!(windows) {
+            0.85 + 0.12 * rate
+        } else {
+            2. + rate
+        };
+        *phase += dt * speed * intensity;
         *phase
     });
     let mut mesh = egui::Mesh::default();
@@ -991,21 +998,26 @@ fn paint_light_field(
         let inset = radius - (radius * radius - edge * edge).max(0.).sqrt();
         for i in 0..=columns {
             let x = i as f32 / columns as f32;
-            let a = 0.5 + 0.5 * (x * 9. + t).sin();
-            let b = 0.5 + 0.5 * (x * 14. - t * 1.4).cos();
-            let spread = 0.125 + 0.046 * a + 0.036 * b + intensity * (0.17 + 0.22 * a + 0.08 * b);
-            let glow = (-((1. - y) / spread).powi(2)).exp();
-            let haze = y.powi(2) * (0.72 + 0.28 * b);
+            let across = inset + x * (rect.width() - 2. * inset);
             let color = if cfg!(windows) {
-                let sky = Color32::from_rgb(66, 144, 230)
-                    .lerp_to_gamma(Color32::from_rgb(152, 209, 250), a * 0.72)
-                    .lerp_to_gamma(accent, 0.08);
-                let cloud = (haze * 0.25 + glow * (0.47 + 0.26 * intensity)).min(1.);
-                let mist = (-((1. - y) / (spread * 0.64)).powi(2)).exp() * b * 0.42;
+                // Sample the color in window coordinates. A normalized mesh row
+                // narrows at a rounded edge and would pinch the colors together.
+                let x = across / rect.width().max(1.);
+                let drift = (x * std::f32::consts::TAU - t).sin();
+                let crest = 0.76 - intensity * (0.23 + 0.065 * drift);
+                let depth = ((y - crest + 0.20) / 0.42).clamp(0., 1.);
+                let cloud = depth * depth * (3. - 2. * depth);
+                let sky = Color32::from_rgb(65, 144, 231)
+                    .lerp_to_gamma(Color32::from_rgb(137, 204, 249), 0.42 + 0.14 * drift);
                 Color32::from_rgb(248, 252, 255)
-                    .lerp_to_gamma(sky, cloud)
-                    .lerp_to_gamma(Color32::WHITE, mist)
+                    .lerp_to_gamma(sky, cloud * (0.79 + 0.21 * intensity))
             } else {
+                let a = 0.5 + 0.5 * (x * 9. + t).sin();
+                let b = 0.5 + 0.5 * (x * 14. - t * 1.4).cos();
+                let spread =
+                    0.125 + 0.046 * a + 0.036 * b + intensity * (0.17 + 0.22 * a + 0.08 * b);
+                let glow = (-((1. - y) / spread).powi(2)).exp();
+                let haze = y.powi(2) * (0.72 + 0.28 * b);
                 let cyan = (-((x - 0.48 - 0.14 * t.sin()) * 5.).powi(2)).exp();
                 let violet = x.powi(3);
                 let channel = |base: f32, ambient: f32, light: f32, tint: u8| {
@@ -1023,10 +1035,7 @@ fn paint_light_field(
                 )
             };
             let c = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), opacity);
-            mesh.colored_vertex(
-                rect.min + vec2(inset + x * (rect.width() - 2. * inset), y * rect.height()),
-                c,
-            );
+            mesh.colored_vertex(rect.min + vec2(across, y * rect.height()), c);
             if i < columns && j < rows {
                 let n = j * (columns + 1) + i;
                 mesh.add_triangle(n, n + 1, n + columns + 1);

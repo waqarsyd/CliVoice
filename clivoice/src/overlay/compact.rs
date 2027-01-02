@@ -21,7 +21,7 @@ const STATUS_PANEL: f32 = 62.;
 const PICKER_PANEL: f32 = 123.;
 const EDGE_INSET: f32 = 12.;
 const FRAME: Duration = Duration::from_millis(16);
-const MUTE_COLOR: Color32 = Color32::from_rgb(205, 53, 73);
+const MUTE_COLOR: Color32 = Color32::from_rgb(193, 33, 60);
 const SKY_EDGE: Color32 = Color32::from_rgb(74, 132, 193);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -231,15 +231,17 @@ impl Compact {
         let orb = orb_corner(surface, edge, above, diameter.min(size.x).min(size.y));
         let center = orb + Vec2::splat(diameter / 2.);
         let shown = view.shown;
-        let muted = shown.capture == CaptureState::Muted;
-        let (status, tint, rate, _) = if muted {
+        let muted = matches!(shown.capture, CaptureState::Muting | CaptureState::Muted);
+        let (status, _, rate, _) = if muted {
             Activity::Muted
         } else {
             shown.activity
         }
         .style();
-        let tint = if muted { tint } else { SKY_EDGE };
-        let status = if view.error && view.picker.is_none() {
+        let tint = if muted { MUTE_COLOR } else { SKY_EDGE };
+        let status = if shown.capture == CaptureState::Muting {
+            shown.capture.message()
+        } else if view.error && view.picker.is_none() {
             "Control unavailable"
         } else {
             status
@@ -264,7 +266,7 @@ impl Compact {
         ui.painter().rect_stroke(
             surface,
             radius,
-            Stroke::new(0.8, tint.gamma_multiply(0.6)),
+            Stroke::new(if muted { 1.5 } else { 0.8 }, tint.gamma_multiply(0.8)),
             StrokeKind::Inside,
         );
 
@@ -300,7 +302,7 @@ impl Compact {
             );
         }
         if muted {
-            ui.painter().circle_filled(center, 13., MUTE_COLOR);
+            ui.painter().circle_filled(center, 15., MUTE_COLOR);
             paint_microphone(ui.painter(), center, true, MUTE_COLOR);
         }
         if shown.log {
