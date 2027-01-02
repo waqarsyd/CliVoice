@@ -866,37 +866,6 @@ fn moved_inside(window: Rect, screen: Rect) -> Option<Pos2> {
     ((to - window.min).abs().max_elem() >= 1.).then_some(to)
 }
 
-/// The part of the nearest screen that the taskbar leaves free, in pixels.
-#[cfg(windows)]
-fn usable_screen(window: Rect) -> Option<Rect> {
-    use windows::Win32::{
-        Foundation::RECT,
-        Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect},
-    };
-    let window = RECT {
-        left: window.min.x as i32,
-        top: window.min.y as i32,
-        right: window.max.x as i32,
-        bottom: window.max.y as i32,
-    };
-    let mut info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    // Safety: both pointers are to local values, and the size is set.
-    let is_known = unsafe {
-        let monitor = MonitorFromRect(&window, MONITOR_DEFAULTTONEAREST);
-        GetMonitorInfoW(monitor, &mut info).as_bool()
-    };
-    let free = info.rcWork;
-    is_known.then(|| {
-        Rect::from_min_max(
-            Pos2::new(free.left as f32, free.top as f32),
-            Pos2::new(free.right as f32, free.bottom as f32),
-        )
-    })
-}
-
 /// Other systems keep windows reachable themselves.
 #[cfg(not(windows))]
 fn usable_screen(_: Rect) -> Option<Rect> {

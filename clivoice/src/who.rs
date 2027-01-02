@@ -5,7 +5,12 @@
 //! leaves the computer. `clivoice forget` deletes it. Without a voice print,
 //! everyone is taken to be the user.
 
-use std::{fs, io::ErrorKind, ops::Range, path::PathBuf};
+use std::{
+    fs,
+    io::ErrorKind,
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use sherpa_onnx::{SpeakerEmbeddingExtractor, SpeakerEmbeddingExtractorConfig};
@@ -14,6 +19,9 @@ use crate::{
     audio::{self, SAMPLE_RATE},
     models::{self, SPEAKER},
 };
+
+#[cfg(windows)]
+mod windows;
 
 const SECOND: usize = SAMPLE_RATE as usize;
 /// Voices are compared over this much speech at a time.
@@ -45,12 +53,7 @@ pub struct Who {
 impl Who {
     /// `None` if the user has not taught it their voice.
     pub fn load() -> Result<Option<Self>> {
-        let Some(contents) = read_print()? else {
-            return Ok(None);
-        };
-        let extractor = extractor()?;
-        let user = validate_print(&contents, extractor.dim() as usize)?;
-        Ok(Some(Self { extractor, user }))
+        Ok(load_print()?.map(|(extractor, user)| Self { extractor, user }))
     }
 
     /// Whether this is certainly the user. For deciding, while someone is still
@@ -112,7 +115,8 @@ pub fn learn(audio: &[f32]) -> Result<f32> {
     let (print, agreement) = learn_from(&extractor()?, audio)?;
     let numbers: Vec<_> = print.iter().map(f32::to_string).collect();
     let path = file()?;
-    models::write_private(&path, numbers.join("\n").as_bytes())?;
+    let _lock = print_lock(&path)?;
+    write_print(&path, numbers.join("\n").as_bytes())?;
     Ok(agreement)
 }
 
@@ -152,27 +156,21 @@ fn learn_from(extractor: &SpeakerEmbeddingExtractor, audio: &[f32]) -> Result<(V
 
 /// Delete the voice print. Returns whether there was one.
 pub fn forget() -> Result<bool> {
-    let mut removed = false;
-    for path in [Some(file()?), legacy_file()?].into_iter().flatten() {
-        match fs::remove_file(&path) {
-            Ok(()) => removed = true,
-            Err(error) if error.kind() == ErrorKind::NotFound => (),
-            Err(error) => {
-                return Err(error).with_context(|| format!("Could not delete {}", path.display()));
-            }
+    let current = file()?;
+    let _lock = print_lock(&current)?;
+    let mut removed = remove_print(&current)?;
+    if let Some(legacy) = legacy_file()?.filter(|legacy| *legacy != current) {
+        #[cfg(windows)]
+        if read_legacy(&legacy)?.is_none() {
+            return Ok(removed);
         }
+        removed |= remove_print(&legacy)?;
     }
     Ok(removed)
 }
 
 pub fn is_known() -> Result<bool> {
-    match read_print()? {
-        Some(contents) => {
-            validate_print(&contents, extractor()?.dim() as usize)?;
-            Ok(true)
-        }
-        None => Ok(false),
-    }
+    Ok(load_print()?.is_some())
 }
 
 /// Keep new prints in per-user data. A test with a WAV has a separate print.
@@ -191,15 +189,98 @@ fn legacy_file() -> Result<Option<PathBuf>> {
     Ok(Some(models::folder()?.join("my-voice.txt")))
 }
 
-fn read_print() -> Result<Option<String>> {
-    for path in [Some(file()?), legacy_file()?].into_iter().flatten() {
-        match fs::read_to_string(&path) {
-            Ok(contents) => return Ok(Some(contents)),
-            Err(error) if error.kind() == ErrorKind::NotFound => (),
-            Err(error) => return Err(error).context("The saved voice print could not be read"),
-        }
+fn load_print() -> Result<Option<(SpeakerEmbeddingExtractor, Vec<f32>)>> {
+    let path = file()?;
+    let _lock = print_lock(&path)?;
+    let legacy = legacy_file()?.filter(|legacy| *legacy != path);
+    let current = read_file(&path)?;
+    #[cfg(windows)]
+    let has_current = current.is_some();
+    let contents = match (current, &legacy) {
+        (Some(contents), _) => Some(contents),
+        (None, Some(legacy)) => read_legacy(legacy)?,
+        (None, None) => None,
+    };
+    let Some(contents) = contents else {
+        return Ok(None);
+    };
+    let model = extractor()?;
+    let print = validate_print(&contents, model.dim() as usize)?;
+    #[cfg(windows)]
+    if let Some(legacy) = &legacy {
+        migrate_print(&path, legacy, has_current, &contents)?;
     }
-    Ok(None)
+    Ok(Some((model, print)))
+}
+
+fn print_lock(path: &Path) -> Result<fs::File> {
+    fs::create_dir_all(path.parent().context("The voice print needs a directory")?)?;
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+fn read_file(path: &Path) -> Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(contents) => Ok(Some(contents)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).context("The saved voice print could not be read"),
+    }
+}
+
+fn remove_print(path: &Path) -> Result<bool> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("Could not delete {}", path.display())),
+    }
+}
+
+#[cfg(windows)]
+fn read_legacy(path: &Path) -> Result<Option<String>> {
+    windows::read_owned(path).context("The legacy voice print could not be read")
+}
+
+#[cfg(not(windows))]
+fn read_legacy(path: &Path) -> Result<Option<String>> {
+    read_file(path)
+}
+
+#[cfg(windows)]
+fn write_print(path: &Path, bytes: &[u8]) -> Result<()> {
+    models::write_atomically(path, bytes, windows::create_private)
+}
+
+#[cfg(not(windows))]
+fn write_print(path: &Path, bytes: &[u8]) -> Result<()> {
+    models::write_private(path, bytes)
+}
+
+#[cfg(windows)]
+fn migrate_print(path: &Path, legacy: &Path, has_current: bool, validated: &str) -> Result<()> {
+    // An identical copy can also remain after a previous run was interrupted.
+    if has_current && !read_legacy(legacy).is_ok_and(|old| old.as_deref() == Some(validated)) {
+        return Ok(());
+    }
+    if let (Ok(current), Ok(old)) = (fs::canonicalize(path), fs::canonicalize(legacy))
+        && current == old
+    {
+        return Ok(());
+    }
+    write_print(path, validated.as_bytes())?;
+    ensure!(
+        read_file(path)?.as_deref() == Some(validated),
+        "The migrated voice print could not be verified"
+    );
+    if read_legacy(legacy)?.as_deref() == Some(validated) {
+        remove_print(legacy)?;
+    }
+    Ok(())
 }
 
 fn validate_print(contents: &str, dimensions: usize) -> Result<Vec<f32>> {

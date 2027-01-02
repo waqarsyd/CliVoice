@@ -5,10 +5,14 @@ use std::time::{Duration, Instant};
 use eframe::egui::{
     self, Color32, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2, ViewportCommand, vec2,
 };
+use windows::Win32::{
+    Foundation::POINT,
+    Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
+};
 
 use super::{
     Activity, CaptureState, PickerAction, Shown, log_badge, paint_light_field, paint_microphone,
-    paint_voice_icon, picker_status, selector, usable_screen,
+    paint_voice_icon, picker_status, selector,
 };
 
 pub(super) const ORB: f32 = 60.;
@@ -23,6 +27,12 @@ enum Edge {
     Left,
     #[default]
     Right,
+}
+
+#[derive(Clone, Copy)]
+struct OrbCorner {
+    edge: Edge,
+    above: bool,
 }
 
 pub(super) enum Action {
@@ -44,7 +54,7 @@ pub(super) struct Compact {
     edge: Edge,
     expanded: Option<Instant>,
     options: bool,
-    dragging: bool,
+    drag: Option<OrbCorner>,
     snapping: bool,
     only_picker: bool,
 }
@@ -60,7 +70,7 @@ impl Compact {
             edge: Edge::default(),
             expanded: only_picker.then(Instant::now),
             options: false,
-            dragging: false,
+            drag: None,
             snapping: false,
             only_picker,
         }
@@ -83,6 +93,15 @@ impl Compact {
     }
 
     pub(super) fn show(&mut self, ctx: &egui::Context, view: View<'_>) -> Option<Action> {
+        self.show_on_desktop(ctx, view, work_area_at)
+    }
+
+    fn show_on_desktop(
+        &mut self,
+        ctx: &egui::Context,
+        view: View<'_>,
+        work_area: impl FnOnce(Pos2) -> Option<Rect>,
+    ) -> Option<Action> {
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         if self.only_picker && escape {
             return Some(Action::Voice(PickerAction::Cancel));
@@ -108,9 +127,9 @@ impl Compact {
         let orb_size = ORB * native;
         let current = window_pixels(ctx)?;
         let initial = self.position.unwrap_or(current.min);
-        let screen = usable_screen(Rect::from_min_size(initial, Vec2::splat(orb_size)))?;
+        let screen = work_area(initial + Vec2::splat(orb_size / 2.))?;
         let (edge, docked) = dock(initial, screen, orb_size, EDGE_INSET * native);
-        if !self.dragging {
+        if self.drag.is_none() {
             self.edge = edge;
             let position = if self.snapping {
                 let dt = ctx.input(|i| i.stable_dt.clamp(0., 0.06));
@@ -134,20 +153,28 @@ impl Compact {
         let vertical = ctx.animate_value_with_time(egui::Id::new("orb-height"), panel, 0.22);
         let size = vec2(egui::lerp(ORB..=PILL, horizontal), ORB + vertical) * native;
         let above = docked.y + (ORB + panel.max(vertical)) * native > screen.bottom();
+        let corner = self.drag.unwrap_or(OrbCorner {
+            edge: self.edge,
+            above,
+        });
         let shown = view.shown;
         let action = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
-            .show(ctx, |ui| self.draw(ui, view, size, panel, above))
+            .show(ctx, |ui| self.draw(ui, view, size, panel, corner))
             .inner;
 
-        if self.dragging {
+        if let Some(corner) = self.drag {
             if ctx.input(|i| i.pointer.primary_down()) {
                 ctx.request_repaint_after(FRAME);
                 return action;
             }
-            self.dragging = false;
+            self.drag = None;
             self.snapping = true;
-            self.position = Some(orb_corner(current, self.edge, above, orb_size));
+            // Preserve the corner the user grabbed even if the window's DPI changed.
+            let measured = orb_size.min(current.width()).min(current.height());
+            let center = orb_corner(current, corner.edge, corner.above, measured)
+                + Vec2::splat(measured / 2.);
+            self.position = Some(center - Vec2::splat(orb_size / 2.));
             ctx.request_repaint();
             return action;
         }
@@ -183,22 +210,23 @@ impl Compact {
         view: View<'_>,
         size: Vec2,
         panel_height: f32,
-        above: bool,
+        corner: OrbCorner,
     ) -> Option<Action> {
+        let OrbCorner { edge, above } = corner;
         let ctx = ui.ctx().clone();
         let pixels = ctx.pixels_per_point();
         let available = ui.max_rect();
         let size = (size / pixels).min(available.size());
         let native = ctx.native_pixels_per_point().unwrap_or(1.);
         let diameter = ORB * native / pixels;
-        let origin = orb_corner(available, self.edge, above, 0.)
+        let origin = orb_corner(available, edge, above, 0.)
             - vec2(
-                if self.edge == Edge::Right { size.x } else { 0. },
+                if edge == Edge::Right { size.x } else { 0. },
                 if above { size.y } else { 0. },
             );
         let surface = Rect::from_min_size(origin, size).shrink(0.75 / pixels);
         let radius = diameter.min(surface.height()) / 2.;
-        let orb = orb_corner(surface, self.edge, above, diameter.min(size.x).min(size.y));
+        let orb = orb_corner(surface, edge, above, diameter.min(size.x).min(size.y));
         let center = orb + Vec2::splat(diameter / 2.);
         let shown = view.shown;
         let muted = shown.capture == CaptureState::Muted;
@@ -257,7 +285,7 @@ impl Compact {
 
         if orb.drag_started() {
             self.snapping = false;
-            self.dragging = true;
+            self.drag = Some(corner);
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         } else if orb.clicked() && !self.only_picker {
             if self.expanded.is_none() {
@@ -275,12 +303,7 @@ impl Compact {
             return None;
         }
 
-        let start = surface.left()
-            + if self.edge == Edge::Left {
-                diameter
-            } else {
-                0.
-            };
+        let start = surface.left() + if edge == Edge::Left { diameter } else { 0. };
         let slot = (surface.width() - diameter) / 4.;
         let at = |index: f32| Pos2::new(start + slot * (index + 0.5), center.y);
         let ink = Stroke::new(1.65, Color32::WHITE);
@@ -490,6 +513,28 @@ fn orb_corner(window: Rect, edge: Edge, above: bool, diameter: f32) -> Pos2 {
     )
 }
 
+fn work_area_at(center: Pos2) -> Option<Rect> {
+    let point = POINT {
+        x: center.x.floor() as i32,
+        y: center.y.floor() as i32,
+    };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // Safety: the point is in desktop pixels, and info is a live, sized output.
+    let found = unsafe {
+        let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(monitor, &mut info).as_bool()
+    };
+    found.then(|| {
+        Rect::from_min_max(
+            Pos2::new(info.rcWork.left as f32, info.rcWork.top as f32),
+            Pos2::new(info.rcWork.right as f32, info.rcWork.bottom as f32),
+        )
+    })
+}
+
 fn dock(orb: Pos2, screen: Rect, size: f32, inset: f32) -> (Edge, Pos2) {
     let edge = if orb.x + size / 2. <= screen.center().x {
         Edge::Left
@@ -560,5 +605,111 @@ mod tests {
             orb_corner(panel, Edge::Right, true, ORB),
             panel.max - Vec2::splat(ORB)
         );
+    }
+
+    #[test]
+    fn drag_between_mixed_dpi_displays_uses_the_destination_work_area() {
+        let primary = Rect::from_min_max(Pos2::ZERO, Pos2::new(1920., 1040.));
+        let secondary = Rect::from_min_max(Pos2::new(-1440., -240.), Pos2::new(0., 690.));
+        let ctx = egui::Context::default();
+        let mut orb = Compact::new(None, false);
+        let mut time = 0.;
+        let size = vec2(PILL, ORB + STATUS_PANEL);
+        let mut window = Rect::from_min_size(Pos2::new(1656., 850.), size);
+
+        // The right-hand orb was in the top row when Windows started the drag.
+        // The DPI changed mid-drag, and the old dock would now put it at the bottom.
+        orb.position = Some(Pos2::new(1848., 850.));
+        orb.open_controls();
+        orb.options = true;
+        let mut frame =
+            |orb: &mut Compact, window: &mut Rect, scale: f32, secondary_connected: bool| {
+                time += 1. / 60.;
+                let mut input = egui::RawInput {
+                    time: Some(time),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, window.size() / scale)),
+                    ..Default::default()
+                };
+                let viewport = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+                viewport.outer_rect = Some(*window / scale);
+                viewport.native_pixels_per_point = Some(scale);
+                viewport.focused = Some(true);
+                let result = ctx.run(input, |ctx| {
+                    orb.show_on_desktop(
+                        ctx,
+                        View {
+                            shown: Shown {
+                                activity: Activity::Listening,
+                                level: 0,
+                                log: false,
+                                capture: CaptureState::Open,
+                                preview: super::super::PreviewStatus::Idle,
+                            },
+                            picker: None,
+                            error: false,
+                        },
+                        |point| {
+                            Some(if secondary_connected && point.x < 0. {
+                                secondary
+                            } else {
+                                primary
+                            })
+                        },
+                    );
+                });
+                for command in &result.viewport_output[&egui::ViewportId::ROOT].commands {
+                    match command {
+                        ViewportCommand::InnerSize(size) => {
+                            *window = Rect::from_min_size(window.min, (*size * scale).round())
+                        }
+                        ViewportCommand::OuterPosition(min) => {
+                            *window = Rect::from_min_size((*min * scale).round(), window.size())
+                        }
+                        _ => (),
+                    }
+                }
+            };
+
+        frame(&mut orb, &mut window, 1., true);
+        assert_eq!(window.size(), size);
+        orb.drag = Some(OrbCorner {
+            edge: Edge::Right,
+            above: false,
+        });
+        window = Rect::from_min_size(Pos2::new(-335., -170.), size * 1.5);
+        frame(&mut orb, &mut window, 1.5, true);
+        assert!(orb.drag.is_none());
+        assert_eq!(orb.position, Some(Pos2::new(-47., -170.)));
+        for _ in 0..35 {
+            frame(&mut orb, &mut window, 1.5, true);
+        }
+        assert_eq!(window.size(), vec2(378., 183.));
+        assert!((window.max.x + 18.).abs() <= 1.);
+        assert!((window.min.y + 170.).abs() <= 1.);
+
+        orb.collapse();
+        for _ in 0..30 {
+            frame(&mut orb, &mut window, 1.5, true);
+        }
+        assert!((window.size() - Vec2::splat(90.)).abs().max_elem() <= 1.);
+        assert!((window.max.x + 18.).abs() <= 1.);
+
+        let saved = orb.position;
+        orb.drag = Some(OrbCorner {
+            edge: Edge::Right,
+            above: false,
+        });
+        window = Rect::from_min_size(Pos2::new(-21., 400.), Vec2::splat(75.));
+        for _ in 0..35 {
+            frame(&mut orb, &mut window, 1.25, true);
+        }
+        assert_eq!(window.size(), Vec2::splat(75.));
+        assert!((window.min.x - 15.).abs() <= 1.);
+
+        // The same saved location must be recovered onto the remaining monitor.
+        orb.position = saved;
+        frame(&mut orb, &mut window, 1.25, false);
+        assert_eq!(window.size(), Vec2::splat(75.));
+        assert_eq!(window.min, Pos2::new(15., 15.));
     }
 }

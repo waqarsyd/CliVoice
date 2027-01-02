@@ -231,16 +231,26 @@ pub(crate) fn try_lock(path: &Path) -> Result<Option<File>> {
 }
 
 pub(crate) fn write_private(path: &Path, content: &[u8]) -> Result<()> {
+    write_atomically(path, content, |temp| {
+        let mut options = File::options();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        Ok(options.open(temp)?)
+    })
+}
+
+pub(crate) fn write_atomically(
+    path: &Path,
+    content: &[u8],
+    create: impl FnOnce(&Path) -> Result<File>,
+) -> Result<()> {
     fs::create_dir_all(path.parent().context("The file needs a parent directory")?)?;
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut options = File::options();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&temp)?;
+    let mut file = create(&temp)?;
     let written = file.write_all(content).and_then(|()| file.sync_all());
     drop(file);
     let result = written.and_then(|()| fs::rename(&temp, path));
