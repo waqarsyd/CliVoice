@@ -391,9 +391,25 @@ pub fn loudness(samples: &[f32]) -> f32 {
 
 // Only the energy of the buffer handed to the device, never queued speech.
 static OUTPUT_LEVEL: AtomicU8 = AtomicU8::new(0);
+static SPEAKER_MUTED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn output_level() -> u8 {
-    OUTPUT_LEVEL.load(Ordering::Relaxed)
+    if speaker_muted() {
+        0
+    } else {
+        OUTPUT_LEVEL.load(Ordering::Relaxed)
+    }
+}
+
+pub(crate) fn set_speaker_muted(muted: bool) {
+    SPEAKER_MUTED.store(muted, Ordering::Relaxed);
+    if muted {
+        OUTPUT_LEVEL.store(0, Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn speaker_muted() -> bool {
+    SPEAKER_MUTED.load(Ordering::Relaxed)
 }
 
 pub(crate) fn energy(samples: &[f32]) -> u8 {
@@ -548,12 +564,14 @@ where
     let is_silent = fake_microphone().is_some();
     let fade = 1.0 / (config.sample_rate() as f32 * Speaker::FADE);
     let mut volume = 1.0_f32;
+    let mut mute_gain = if speaker_muted() { 0.0_f32 } else { 1.0_f32 };
     device
         .build_output_stream(
             (*config).into(),
             move |data: &mut [T], _: &_| {
                 played.clear();
                 let is_paused = paused.load(Ordering::Relaxed);
+                let is_muted = speaker_muted();
                 if is_paused && volume == 0.0 {
                     data.fill(T::from_sample(0.0));
                     played.resize(data.len() / channels, 0.0);
@@ -565,12 +583,24 @@ where
                         } else {
                             (volume + fade).min(1.0)
                         };
-                        let sample = playback.queue.pop_front().unwrap_or(0.0) * volume;
+                        mute_gain = if is_muted {
+                            (mute_gain - fade).max(0.0)
+                        } else {
+                            (mute_gain + fade).min(1.0)
+                        };
+                        let sample = playback.queue.pop_front().unwrap_or(0.0) * volume * mute_gain;
                         frame.fill(T::from_sample(if is_silent { 0.0 } else { sample }));
                         played.push(sample);
                     }
                 }
-                OUTPUT_LEVEL.store(energy(&played), Ordering::Relaxed);
+                OUTPUT_LEVEL.store(
+                    if is_muted && mute_gain == 0.0 {
+                        0
+                    } else {
+                        energy(&played)
+                    },
+                    Ordering::Relaxed,
+                );
                 recorder.note(&played);
             },
             move |error: cpal::Error| {

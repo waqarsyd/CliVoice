@@ -171,8 +171,13 @@ impl VoiceServer {
         let (session_open, capture) = self.conversation.capture_status();
         let session = if session_open { "active" } else { "inactive" };
         let log = log::path().map_or("off".to_owned(), |path| path.display().to_string());
+        let speaker = if crate::audio::speaker_muted() {
+            "The speaker is muted."
+        } else {
+            "The speaker is unmuted."
+        };
         Ok(format!(
-            "{status}\nDevelopment log: {log}\nVoice conversation: {session}.\n{}",
+            "{status}\nDevelopment log: {log}\nVoice conversation: {session}.\n{}\n{speaker}",
             capture.message()
         ))
     }

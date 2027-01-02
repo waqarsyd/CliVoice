@@ -2,25 +2,27 @@
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32, FontId, Pos2, Rect, Stroke, Vec2, ViewportCommand, vec2};
+use eframe::egui::{
+    self, Color32, ColorImage, FontId, Pos2, Rect, Stroke, TextureHandle, TextureOptions, Vec2,
+    ViewportCommand, vec2,
+};
 use windows::Win32::{
     Foundation::POINT,
     Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
 };
 
 use super::{
-    Activity, CaptureState, PickerAction, Shown, VOICE_INK, log_badge, paint_light_field,
-    paint_microphone, paint_voice_icon, picker_status, selector,
+    Activity, CaptureState, PickerAction, Shown, VOICE_INK, log_badge, paint_microphone,
+    paint_speaker, paint_voice_icon, picker_status, selector,
 };
 
 pub(super) const ORB: f32 = 60.;
-const PILL: f32 = 252.;
+const PILL: f32 = 292.;
 const STATUS_PANEL: f32 = 62.;
 const PICKER_PANEL: f32 = 123.;
 const EDGE_INSET: f32 = 12.;
 const FRAME: Duration = Duration::from_millis(16);
 const MUTE_COLOR: Color32 = Color32::from_rgb(193, 33, 60);
-const SKY_EDGE: Color32 = Color32::from_rgb(74, 132, 193);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Edge {
@@ -39,6 +41,7 @@ pub(super) enum Action {
     ChooseVoice,
     Voice(PickerAction),
     ToggleMute,
+    ToggleSpeaker,
     End,
 }
 
@@ -46,6 +49,143 @@ pub(super) struct View<'a> {
     pub(super) shown: Shown,
     pub(super) picker: Option<&'a mut crate::picker::Picker>,
     pub(super) error: bool,
+}
+
+/// Cached per-pixel anti-aliased rounded surface for smooth, borderless edges.
+#[derive(Default)]
+struct OrbSurface {
+    texture: Option<TextureHandle>,
+    key: Option<([usize; 2], u32, u32, i32)>,
+}
+
+impl OrbSurface {
+    fn paint(&mut self, ui: &egui::Ui, rect: Rect, radius: f32, rate: f32, target: f32) {
+        let pixels = ui.ctx().pixels_per_point();
+        let dt = ui.input(|i| i.stable_dt.min(0.08));
+        let intensity = ui.ctx().data_mut(|d| {
+            let value = d.get_temp_mut_or_default::<f32>(ui.id().with("envelope"));
+            let tau = if target > *value { 0.095 } else { 0.29 };
+            *value += (target - *value) * (1. - (-dt / tau).exp());
+            if (*value - target).abs() < 0.002 && target == 0. {
+                *value = 0.;
+            }
+            *value
+        });
+        let phase = ui.ctx().data_mut(|d| {
+            let p = d.get_temp_mut_or_default::<f32>(ui.id().with("light phase"));
+            if intensity > 0. {
+                *p += dt * (0.85 + 0.12 * rate) * intensity;
+                *p = p.rem_euclid(std::f32::consts::TAU);
+            }
+            *p
+        });
+        let w = (rect.width() * pixels).round().max(2.) as usize;
+        let h = (rect.height() * pixels).round().max(2.) as usize;
+        let key = (
+            [w, h],
+            (radius * pixels * 4.).round() as u32,
+            (intensity * 255.).round() as u32,
+            (phase * 64.).round() as i32,
+        );
+        if self.key != Some(key) || self.texture.is_none() {
+            let image = render_orb_surface(w, h, radius * pixels, intensity, phase);
+            let options = TextureOptions::LINEAR;
+            match &mut self.texture {
+                Some(handle) => handle.set(image, options),
+                None => {
+                    self.texture = Some(ui.ctx().load_texture("orb-surface", image, options));
+                }
+            }
+            self.key = Some(key);
+        }
+        if let Some(texture) = &self.texture {
+            ui.painter().image(
+                texture.id(),
+                rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
+                Color32::WHITE,
+            );
+        }
+    }
+}
+
+fn render_orb_surface(
+    w: usize,
+    h: usize,
+    radius_px: f32,
+    intensity: f32,
+    phase: f32,
+) -> ColorImage {
+    let margin = 1.25_f32;
+    let cx = w as f32 * 0.5;
+    let cy = h as f32 * 0.5;
+    let half_w = (cx - margin).max(0.5);
+    let half_h = (cy - margin).max(0.5);
+    let r = (radius_px - margin).clamp(0., half_w.min(half_h));
+    let hx = (half_w - r).max(0.);
+    let hy = (half_h - r).max(0.);
+    let inv_w = 1. / w as f32;
+    let inv_h = 1. / h as f32;
+    let base_alpha = 0.945_f32;
+    let cloud_strength = 0.79 + 0.21 * intensity;
+    let columns: Vec<_> = (0..w)
+        .map(|ix| {
+            let px = ix as f32 + 0.5;
+            let dx = (px - cx).abs() - hx;
+            let drift = (px * inv_w * std::f32::consts::TAU - phase).sin();
+            let crest = 0.74 - intensity * (0.24 + 0.065 * drift);
+            let sky_t = 0.42 + 0.14 * drift;
+            (dx, dx.max(0.).powi(2), crest, sky_t)
+        })
+        .collect();
+
+    let mut pixels = vec![Color32::TRANSPARENT; w * h];
+    for iy in 0..h {
+        let py = iy as f32 + 0.5;
+        let y = py * inv_h;
+        let dy = (py - cy).abs() - hy;
+        let dy_pos = dy.max(0.);
+        let top_factor = (1. - y).clamp(0., 1.);
+        let sheen_y = top_factor * top_factor;
+        let row = iy * w;
+
+        for (ix, &(dx, dx_squared, crest, sky_t)) in columns.iter().enumerate() {
+            let dist = (dx_squared + dy_pos * dy_pos).sqrt() + dx.max(dy).min(0.) - r;
+            let coverage = (0.5 - dist).clamp(0., 1.);
+            if coverage <= 0. {
+                continue;
+            }
+            let depth = ((y - crest + 0.22) / 0.44).clamp(0., 1.);
+            let cloud = depth * depth * (3. - 2. * depth) * cloud_strength;
+
+            // Soft sky-to-azure lower cloud over a pale frosted upper surface.
+            let sr = 62. + (139. - 62.) * sky_t;
+            let sg = 141. + (206. - 141.) * sky_t;
+            let sb = 232. + (250. - 232.) * sky_t;
+            let mut cr = 248. + (sr - 248.) * cloud;
+            let mut cg = 252. + (sg - 252.) * cloud;
+            let mut cb = 255. + (sb - 255.) * cloud;
+
+            // Delicate inner top highlight for a finished glass edge without a border.
+            let rim = (-((dist + 1.1).max(0.)) / 4.2).exp() * sheen_y * 0.28;
+            cr += (255. - cr) * rim;
+            cg += (255. - cg) * rim;
+            cb += (255. - cb) * rim;
+
+            let a = coverage * base_alpha;
+            pixels[row + ix] = Color32::from_rgba_premultiplied(
+                (cr * a).round() as u8,
+                (cg * a).round() as u8,
+                (cb * a).round() as u8,
+                (a * 255.).round() as u8,
+            );
+        }
+    }
+    ColorImage {
+        size: [w, h],
+        source_size: vec2(w as f32, h as f32),
+        pixels,
+    }
 }
 
 pub(super) struct Compact {
@@ -57,6 +197,7 @@ pub(super) struct Compact {
     drag: Option<OrbCorner>,
     snapping: bool,
     only_picker: bool,
+    surface: OrbSurface,
 }
 
 impl Compact {
@@ -73,6 +214,7 @@ impl Compact {
             drag: None,
             snapping: false,
             only_picker,
+            surface: OrbSurface::default(),
         }
     }
 
@@ -224,19 +366,19 @@ impl Compact {
                 if edge == Edge::Right { size.x } else { 0. },
                 if above { size.y } else { 0. },
             );
-        let surface = Rect::from_min_size(origin, size).shrink(0.75 / pixels);
+        let surface = Rect::from_min_size(origin, size);
         let radius = diameter.min(surface.height()) / 2.;
         let orb = orb_corner(surface, edge, above, diameter.min(size.x).min(size.y));
         let center = orb + Vec2::splat(diameter / 2.);
         let shown = view.shown;
         let muted = matches!(shown.capture, CaptureState::Muting | CaptureState::Muted);
+        let speaker_muted = shown.speaker_muted;
         let (status, _, rate, _) = if muted {
             Activity::Muted
         } else {
             shown.activity
         }
         .style();
-        let tint = if muted { MUTE_COLOR } else { SKY_EDGE };
         let status = if shown.capture == CaptureState::Muting {
             shown.capture.message()
         } else if view.error && view.picker.is_none() {
@@ -249,24 +391,21 @@ impl Compact {
         } else {
             match shown.activity {
                 Activity::Hearing => shown.level,
-                Activity::Speaking => shown.level.max(crate::audio::output_level()),
+                Activity::Speaking if !speaker_muted => {
+                    shown.level.max(crate::audio::output_level())
+                }
                 _ => 0,
             }
         };
-        paint_light_field(
-            ui,
-            surface,
-            (tint, rate, f32::from(level) / 31.),
-            radius,
-            [30, 16],
-            239,
-        );
+        self.surface
+            .paint(ui, surface, radius, rate, f32::from(level) / 31.);
 
         let orb_label = if self.expanded.is_some() {
             "Collapse voice controls"
         } else {
             "Open voice controls"
         };
+        let speaker_note = if speaker_muted { "\nSpeaker muted" } else { "" };
         let orb = ui
             .interact(
                 Rect::from_center_size(center, Vec2::splat(diameter - 2.)),
@@ -275,19 +414,28 @@ impl Compact {
             )
             .on_hover_cursor(egui::CursorIcon::Grab)
             .on_hover_text(format!(
-                "{status}\n{}\n{orb_label}",
+                "{status}{speaker_note}\n{}\n{orb_label}",
                 if shown.log { "Log on" } else { "Log off" }
             ));
         orb.widget_info(|| {
             egui::WidgetInfo::labeled(
                 egui::WidgetType::Button,
                 true,
-                format!("{orb_label}. {status}"),
+                format!("{orb_label}. {status}{speaker_note}"),
             )
         });
-        if muted {
+        if muted && speaker_muted {
+            ui.painter().circle_filled(center, 14.5, MUTE_COLOR);
+            paint_microphone(ui.painter(), center, true, MUTE_COLOR);
+            let badge = center + vec2(15., 13.);
+            ui.painter().circle_filled(badge, 9.5, MUTE_COLOR);
+            paint_speaker(ui.painter(), badge, true, MUTE_COLOR, 0.58);
+        } else if muted {
             ui.painter().circle_filled(center, 15., MUTE_COLOR);
             paint_microphone(ui.painter(), center, true, MUTE_COLOR);
+        } else if speaker_muted {
+            ui.painter().circle_filled(center, 15., MUTE_COLOR);
+            paint_speaker(ui.painter(), center, true, MUTE_COLOR, 1.);
         }
         if shown.log {
             ui.painter().circle_filled(
@@ -318,7 +466,7 @@ impl Compact {
         }
 
         let start = surface.left() + if edge == Edge::Left { diameter } else { 0. };
-        let slot = (surface.width() - diameter) / 4.;
+        let slot = (surface.width() - diameter) / 5.;
         let at = |index: f32| Pos2::new(start + slot * (index + 0.5), center.y);
         let ink = Stroke::new(1.65, VOICE_INK);
         if !self.only_picker {
@@ -348,12 +496,30 @@ impl Compact {
                 });
             }
 
+            let speaker_label = if speaker_muted {
+                "Unmute speaker"
+            } else {
+                "Mute speaker"
+            };
+            let at_speaker = at(2.);
+            let speaker = control(
+                ui,
+                "speaker",
+                at_speaker,
+                speaker_label,
+                speaker_muted.then_some(MUTE_COLOR),
+            );
+            paint_speaker(ui.painter(), at_speaker, speaker_muted, MUTE_COLOR, 1.);
+            if speaker {
+                return Some(Action::ToggleSpeaker);
+            }
+
             let mic_label = if muted {
                 "Unmute microphone"
             } else {
                 "Mute microphone"
             };
-            let at_mic = at(2.);
+            let at_mic = at(3.);
             let mic = control(
                 ui,
                 "microphone",
@@ -366,7 +532,7 @@ impl Compact {
                 return Some(Action::ToggleMute);
             }
         }
-        let at_end = at(3.);
+        let at_end = at(4.);
         let label = if self.only_picker {
             "Close voice picker"
         } else {
@@ -611,7 +777,7 @@ mod tests {
         let mut orb = Compact::new(None, false);
         let mut time = 0.;
         let size = vec2(PILL, ORB + STATUS_PANEL);
-        let mut window = Rect::from_min_size(Pos2::new(1656., 850.), size);
+        let mut window = Rect::from_min_size(Pos2::new(1908. - PILL, 850.), size);
 
         // The right-hand orb was in the top row when Windows started the drag.
         // The DPI changed mid-drag, and the old dock would now put it at the bottom.
@@ -638,6 +804,7 @@ mod tests {
                                 activity: Activity::Listening,
                                 level: 0,
                                 log: false,
+                                speaker_muted: false,
                                 capture: CaptureState::Open,
                                 preview: super::super::PreviewStatus::Idle,
                             },
@@ -672,14 +839,15 @@ mod tests {
             edge: Edge::Right,
             above: false,
         });
-        window = Rect::from_min_size(Pos2::new(-335., -170.), size * 1.5);
+        let grabbed_orb = Pos2::new(-47., -170.);
+        window = Rect::from_min_size(grabbed_orb - vec2((PILL - ORB) * 1.5, 0.), size * 1.5);
         frame(&mut orb, &mut window, 1.5, true);
         assert!(orb.drag.is_none());
-        assert_eq!(orb.position, Some(Pos2::new(-47., -170.)));
+        assert_eq!(orb.position, Some(grabbed_orb));
         for _ in 0..35 {
             frame(&mut orb, &mut window, 1.5, true);
         }
-        assert_eq!(window.size(), vec2(378., 183.));
+        assert_eq!(window.size(), vec2((PILL * 1.5).round(), 183.));
         assert!((window.max.x + 18.).abs() <= 1.);
         assert!((window.min.y + 170.).abs() <= 1.);
 
@@ -707,5 +875,18 @@ mod tests {
         frame(&mut orb, &mut window, 1.25, false);
         assert_eq!(window.size(), Vec2::splat(75.));
         assert_eq!(window.min, Pos2::new(15., 15.));
+    }
+
+    #[test]
+    fn orb_surface_has_smooth_transparent_corners_and_opaque_center() {
+        let image = render_orb_surface(90, 90, 45., 0., 0.);
+        // Outside corners are completely transparent.
+        assert_eq!(image.pixels[0].a(), 0);
+        assert_eq!(image.pixels[89].a(), 0);
+        // Center is filled cleanly.
+        assert!(image.pixels[45 * 90 + 45].a() > 235);
+        // Top-edge anti-aliased transition contains partial alpha values (no jagged step).
+        let top_alphas: Vec<u8> = (0..90).map(|x| image.pixels[10 * 90 + x].a()).collect();
+        assert!(top_alphas.iter().any(|&a| a > 0 && a < 235));
     }
 }

@@ -74,6 +74,8 @@ pub(crate) struct Shown {
     pub level: u8,
     /// Whether the development log is on.
     pub log: bool,
+    /// Whether speaker output is muted.
+    pub speaker_muted: bool,
     pub capture: CaptureState,
     pub preview: PreviewStatus,
 }
@@ -96,7 +98,8 @@ impl Shown {
             activity,
             level: bytes[0] >> 3,
             log: bytes[1] & 1 != 0,
-            capture: CaptureState::from_byte(bytes[1] >> 3),
+            speaker_muted: bytes[1] & (1 << 6) != 0,
+            capture: CaptureState::from_byte((bytes[1] >> 3) & 7),
             preview: match (bytes[1] >> 1) & 3 {
                 1 => PreviewStatus::Queued,
                 2 => PreviewStatus::Playing,
@@ -109,7 +112,10 @@ impl Shown {
     fn bytes(self) -> [u8; 2] {
         [
             self.activity as u8 | (self.level << 3),
-            u8::from(self.log) | (self.preview as u8) << 1 | (self.capture as u8) << 3,
+            u8::from(self.log)
+                | (self.preview as u8) << 1
+                | (self.capture as u8) << 3
+                | u8::from(self.speaker_muted) << 6,
         ]
     }
 }
@@ -224,6 +230,8 @@ impl OverlayProcess {
                 match byte[0] {
                     b'M' => conversation.request_mute(true),
                     b'U' => conversation.request_mute(false),
+                    b'S' => conversation.request_speaker_mute(session, true),
+                    b'L' => conversation.request_speaker_mute(session, false),
                     b'E' => {
                         conversation.end_from_window(session);
                         break;
@@ -290,6 +298,7 @@ pub(crate) fn run_picker() -> Result<()> {
         activity: Activity::Working,
         level: 0,
         log: false,
+        speaker_muted: false,
         capture: CaptureState::Closed,
         preview: PreviewStatus::Idle,
     };
@@ -450,6 +459,9 @@ impl Overlay {
                 let muted = matches!(shown.capture, CaptureState::Muting | CaptureState::Muted);
                 self.send_control(if muted { b'U' } else { b'M' });
             }
+            Some(compact::Action::ToggleSpeaker) => {
+                self.send_control(if shown.speaker_muted { b'L' } else { b'S' });
+            }
             Some(compact::Action::End) => self.close(ctx),
             None => {}
         }
@@ -463,6 +475,7 @@ impl Overlay {
             log,
             capture,
             preview,
+            ..
         } = shown;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
@@ -861,6 +874,45 @@ fn paint_microphone(paint: &egui::Painter, center: Pos2, muted: bool, background
     }
 }
 
+#[cfg(windows)]
+fn paint_speaker(
+    paint: &egui::Painter,
+    center: Pos2,
+    muted: bool,
+    background: Color32,
+    scale: f32,
+) {
+    let color = if muted { Color32::WHITE } else { VOICE_INK };
+    let ink = Stroke::new(1.65 * scale, color);
+    let body = vec![
+        center + vec2(-6.8, -2.8) * scale,
+        center + vec2(-3.2, -2.8) * scale,
+        center + vec2(1.4, -6.5) * scale,
+        center + vec2(1.4, 6.5) * scale,
+        center + vec2(-3.2, 2.8) * scale,
+        center + vec2(-6.8, 2.8) * scale,
+    ];
+    paint.add(egui::Shape::convex_polygon(body, color, Stroke::NONE));
+    if muted {
+        let slash = [
+            center + vec2(-7.5, -7.5) * scale,
+            center + vec2(7.5, 7.5) * scale,
+        ];
+        paint.line_segment(slash, Stroke::new(3.8 * scale, background));
+        paint.line_segment(slash, ink);
+    } else {
+        for r in [4.2_f32, 7.2] {
+            let arc = (0..=10)
+                .map(|i| {
+                    let angle = -0.95 + 1.9 * i as f32 / 10.;
+                    center + vec2(1.2 + angle.cos() * r, angle.sin() * r) * scale
+                })
+                .collect();
+            paint.add(egui::Shape::line(arc, Stroke::new(1.45 * scale, color)));
+        }
+    }
+}
+
 /// Where a window has to go to be completely on the screen, in pixels.
 #[cfg(not(windows))]
 fn moved_inside(window: Rect, screen: Rect) -> Option<Pos2> {
@@ -960,6 +1012,7 @@ fn log_badge(ui: &mut egui::Ui, center: Pos2, is_on: bool) {
 
 /// A continuous light field under the controls. The lower corners follow
 /// circular arcs so the glow stays inside the transparent floating window.
+#[cfg(not(windows))]
 fn paint_light_field(
     ui: &egui::Ui,
     rect: Rect,
@@ -1320,14 +1373,17 @@ mod tests {
             Activity::Understood,
         ] {
             for (level, log) in [(0, true), (31, false), (31, true)] {
-                let shown = Shown {
-                    activity,
-                    level,
-                    log,
-                    capture: CaptureState::Open,
-                    preview: PreviewStatus::Playing,
-                };
-                assert_eq!(Shown::read(&mut &shown.bytes()[..]), Some(shown));
+                for speaker_muted in [false, true] {
+                    let shown = Shown {
+                        activity,
+                        level,
+                        log,
+                        speaker_muted,
+                        capture: CaptureState::Open,
+                        preview: PreviewStatus::Playing,
+                    };
+                    assert_eq!(Shown::read(&mut &shown.bytes()[..]), Some(shown));
+                }
             }
         }
         assert_eq!(Shown::read(&mut &[][..]), None);

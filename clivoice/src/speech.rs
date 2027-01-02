@@ -584,6 +584,9 @@ mod platform {
 
     pub fn speak(text: &str, cancel: &CancellationToken) -> Result<()> {
         let voice = voice()?;
+        let mut muted = crate::audio::speaker_muted();
+        unsafe { voice.SetVolume(if muted { 0 } else { 100 }) }
+            .context("Windows speech volume could not be set")?;
         // Without SPF_IS_NOT_XML, text such as "<T>" would be parsed as markup.
         let flags = (SPF_ASYNC.0 | SPF_IS_NOT_XML.0) as u32;
         unsafe { voice.Speak(&HSTRING::from(text.replace('\0', " ")), flags, None) }.context(
@@ -603,6 +606,12 @@ mod platform {
                 let purge = (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32;
                 unsafe { voice.Speak(PCWSTR::null(), purge, None) }?;
                 bail!("Speech was cancelled");
+            }
+            let requested = crate::audio::speaker_muted();
+            if requested != muted {
+                unsafe { voice.SetVolume(if requested { 0 } else { 100 }) }
+                    .context("Windows speech volume could not be set")?;
+                muted = requested;
             }
         }
     }

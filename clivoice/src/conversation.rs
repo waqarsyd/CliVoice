@@ -75,6 +75,7 @@ struct State {
     /// Whether the listening thread is running.
     is_open: bool,
     mute_requested: bool,
+    speaker_muted: bool,
     capture: CaptureState,
     /// Whether the microphone and recognition models are ready for audio.
     is_ready: bool,
@@ -307,6 +308,19 @@ impl Conversation {
         }
     }
 
+    pub(crate) fn request_speaker_mute(&self, session: u64, muted: bool) {
+        let mut state = self.state();
+        if state.session == session
+            && state.is_open
+            && state.session_alive()
+            && state.speaker_muted != muted
+        {
+            state.speaker_muted = muted;
+            audio::set_speaker_muted(muted);
+            self.changed.notify_all();
+        }
+    }
+
     /// Everything stops when `shutdown` fires.
     pub fn new(shutdown: CancellationToken) -> Arc<Self> {
         let conversation = Arc::new(Self {
@@ -411,6 +425,7 @@ impl Conversation {
                     activity,
                     level: output.max(input),
                     log: crate::log::enabled(),
+                    speaker_muted: state.speaker_muted,
                     capture: state.capture,
                     preview: if state.preview.is_some() {
                         PreviewStatus::Queued
@@ -1022,7 +1037,11 @@ impl Conversation {
                 microphone.as_mut().unwrap().remove_echo(!is_private);
             }
             was_speaking = is_speaking;
-            if is_speaking && !can_interrupt(is_private) && !state.is_user_speaking {
+            if is_speaking
+                && !state.speaker_muted
+                && !can_interrupt(is_private)
+                && !state.is_user_speaking
+            {
                 // The microphone would hear the agent and take it for the user.
                 deaf_until = Instant::now() + Duration::from_millis(400);
             }
