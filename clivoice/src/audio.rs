@@ -304,7 +304,6 @@ impl Microphone {
     ) -> Result<Option<Vec<f32>>> {
         let deadline = Instant::now() + STALL;
         while !cancel.is_cancelled() && wanted() {
-            std::thread::sleep(Duration::from_millis(20));
             let mut capture = self.capture.lock().unwrap();
             if let Some(error) = capture.error.take() {
                 drop(capture);
@@ -331,6 +330,8 @@ impl Microphone {
             if Instant::now() > deadline {
                 bail!("The microphone is not delivering any audio. Check that it is connected");
             }
+            drop(capture);
+            std::thread::sleep(Duration::from_millis(20));
         }
         Ok(None)
     }

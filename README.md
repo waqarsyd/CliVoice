@@ -33,7 +33,7 @@ Bluetooth earbuds switch to telephone quality while their own microphone is on. 
 
 ## Voice input and dictation
 
-CliVoice waits for a complete turn before sending text. Ramble as much as you like: it removes “um” and “uh”, words said twice such as “on the, on the”, and full stops where you only paused to think. If you correct yourself, the agent follows the last thing you said. Saying “okay” or “yeah” while the agent talks does not stop it, but anything else does. Set `CLIVOICE_INPUT=verbatim` before starting the agent to skip this cleanup. Recognition and speech filtering still apply. The optional development log includes the original recognition results.
+CliVoice transcribes long requests while you talk and can send a marked preview as text becomes ready. The agent waits for the complete turn before acting, so it can follow the last correction you make. CliVoice removes “um” and “uh”, words said twice such as “on the, on the”, and full stops where you only paused to think. Saying “okay” or “yeah” while the agent talks does not stop it, but anything else does. Set `CLIVOICE_INPUT=verbatim` before starting the agent to skip this cleanup. Recognition and speech filtering still apply. The optional development log includes the original recognition results.
 
 Say “Draft a message saying I can meet on Monday, actually Tuesday” and follow up with “Make it shorter.” The coding agent interprets edits in context. CliVoice does not send audio to a second model. Check the draft before asking the agent to send it.
 

@@ -127,3 +127,26 @@ The findings above describe the original build. This section records the fixes a
 - An isolated Windows profile with a generated print passed concurrent migration, restart after an interrupted cleanup, preservation of a current enrollment, rejection of a damaged legacy file, and retention when both paths point to the same file. The migrated bytes matched the source, and the destination had two explicit access entries for the Windows account and System.
 - All 57 default Windows release tests and strict Clippy passed. The packaged popup passed single-display drag, snap, mute, voice selection, close and reopening at 150% scaling.
 - The ZIP and executable checksums matched, and the tested build was installed. The existing enrollment moved byte for byte to per-user data with access entries only for the current account and System. The old copy was removed, and a fresh MCP process validated the enrollment with capture closed. [Windows archive](../clivoice/target/windows-voice-print-monitor-audit/clivoice-0.1.0-windows-unsigned.zip)
+
+### Recognition latency and long turns, 2027-01-02
+
+The live conversation produced a complete long turn after several marked previews. Parts of the code-switched speech were mistranscribed. The comparison uses generated English and Hinglish on Windows 11 with a Core Ultra 5 125H and 16 GB RAM. Both releases received the same WAVs through their MCP server. Delivery delays are measured from the end of the replayed speech. The physical microphone, speaker verification, and the coding agent's reply time are outside these measurements.
+
+- The recognizer receives at most 10 seconds per piece and retains 0.5 seconds of lead-in. Shorter pause-delimited pieces are reusable once recognition returns words. A short piece that yielded no words stays with the following audio so the recognizer gets more context. The first trial dropped an opening Hinglish instruction when it reused short pieces blindly. The release keeps the longer context in that case. Long turns can emit marked previews at eight-second intervals once additional text is ready. The final turn still contains all accepted pieces. [Turn handling](../clivoice/src/turn.rs)
+- The MCP server uses one async runtime thread. Model inference and audio still run separately. Capture processes samples that are already buffered without sleeping first, and delivery wakes waiting clients when a finished transcript is queued. [MCP startup](../clivoice/src/main.rs) · [Capture loop](../clivoice/src/conversation.rs)
+
+| Windows package replay | Previous build | Updated build |
+| --- | ---: | ---: |
+| Warm short English request to final text | 1.56 s | 1.46 s |
+| Warm 7.3 s English request to final text, four logical processors | 5.46 s | 5.31 s |
+| 55.4 s Hinglish request to final text | 5.31 s | 5.29 s |
+| First preview from start of the long request | 20.39 s | 19.67 s |
+| Marked previews during the long request | 2 | 5 |
+| Process CPU time for the long replay | 261.84 CPU s | 249.56 CPU s |
+| Peak working set for the long replay | 1,907 MiB | 1,964 MiB |
+| Threads on one idle MCP connection | 24 | 6 |
+
+- Both packages preserved the opening settings and microphone request, the instruction to preserve voice selection, and the final color correction. Both garbled part of the Hindi reporting instruction. Both decoded pieces up to about nine seconds in this replay, and peak memory increased slightly with the updated build.
+- The four-processor replay used Windows CPU affinity on the same machine. Peak working set dropped from 1,756 to 1,706 MiB in that run. The current Qwen decoder remains the main cost. Some long Hinglish pieces took about 11 seconds to decode, and the short replay still exceeded one second after speech ended. Repeat on slower physical machines before publishing hardware requirements or promising subsecond delivery.
+- The packaged MCP test passed concurrent listen supersession, transcript delivery, natural audio queueing and capture closure. The ZIP and its staged executable matched their SHA-256 checks. The 59 default release tests, strict Clippy, and the generated English and Hindi model test passed.
+- The package was installed at `app/clivoice.exe`. A fresh MCP connection verified the existing voice print with capture closed. Currently connected clients load the update after reconnecting. [Windows archive](../clivoice/target/windows-recognition-performance/clivoice-0.1.0-windows-unsigned.zip)

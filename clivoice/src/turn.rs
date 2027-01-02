@@ -11,7 +11,7 @@ const SPEECH: usize = samples(100);
 /// Speech has to have stopped for this long before it is over.
 const CERTAIN: usize = samples(200);
 /// Audio kept from before speech was noticed, in case a short word was missed.
-const LEAD: usize = samples(1_000);
+const LEAD: usize = samples(500);
 /// After this pause, start transcribing in case the user has finished.
 const PAUSE: usize = CERTAIN;
 /// After this pause, the user has finished if their words sound complete.
@@ -28,14 +28,16 @@ const HANGING: usize = samples(2_200);
 /// Speech at least this long is transcribed up to a pause while the user is
 /// still talking, so that long instructions do not take longer to answer.
 const WORTHWHILE: usize = samples(8_000);
-/// The recognition model takes no more than this at once. It could take twice as
-/// much, but keeps the memory that its longest piece needed: 3.4 GB for 28 s, and
-/// 2.2 GB for this.
-pub const LONGEST_PIECE: usize = samples(14_000);
+/// Keep a shorter piece only if recognition already found usable words.
+/// A short pause alone should not cost the user the context for the next piece.
+const READY_PIECE: usize = samples(5_000);
+/// The recognizer keeps the memory needed by its longest inference. Smaller
+/// pieces also let recognition finish more of a long turn while the user talks.
+pub const LONGEST_PIECE: usize = samples(10_000);
 /// Let the listener see what has been recognized during a long, ongoing turn.
-const PARTIAL_INTERVAL: usize = samples(20_000);
+const PARTIAL_INTERVAL: usize = samples(8_000);
 /// Speech without a pause is cut at the quietest moment in this much of its end.
-const CUT: usize = samples(3_000);
+const CUT: usize = samples(2_000);
 /// A turn this long is probably a television.
 const LONGEST_TURN: usize = samples(180_000);
 
@@ -147,28 +149,28 @@ impl Turns {
             self.silence = 0;
             // The user went on after a pause.
             if let Some((piece, end)) = self.latest.take()
-                && end >= WORTHWHILE
+                && (end >= WORTHWHILE || end >= READY_PIECE && matches!(piece.text, Some(Some(_))))
             {
                 self.done.push(piece);
                 self.audio.drain(..end);
-            }
-            if self.audio.len() >= LONGEST_PIECE {
-                self.probe = None;
-                let end = quietest(&self.audio);
-                let audio = self.audio.drain(..end).collect();
-                let number = self.next_number();
-                self.done.push(Piece {
-                    number,
-                    forced_cut: true,
-                    text: None,
-                });
-                return Step::Transcribe(number, audio);
             }
         } else if self.speaking {
             self.speaking = false;
             self.silence = CERTAIN;
         } else {
             self.silence += audio.len();
+        }
+        if self.latest.is_none() && self.audio.len() >= LONGEST_PIECE {
+            self.probe = None;
+            let end = quietest(&self.audio[..LONGEST_PIECE]);
+            let audio = self.audio.drain(..end).collect();
+            let number = self.next_number();
+            self.done.push(Piece {
+                number,
+                forced_cut: true,
+                text: None,
+            });
+            return Step::Transcribe(number, audio);
         }
         if self.latest.is_none() && self.silence >= PAUSE {
             self.probe = None;
@@ -453,12 +455,30 @@ mod tests {
 
     #[test]
     fn long_instructions_are_transcribed_along_the_way() {
-        let talk = [(true, 10_000), (false, 400)];
+        let talk = [(true, 6_000), (false, 400)];
         let timeline = [&talk[..], &talk, &talk, &[(false, 5_000)]].concat();
-        let (heard, transcribed) = run(&timeline, 500, "Do this.");
+        let (heard, transcribed) = run(&timeline, 200, "Do this.");
         assert_eq!(heard.len(), 1);
         assert_eq!(heard[0].1, said("Do this. Do this. Do this."));
-        assert!(transcribed < 33_000, "transcribed {transcribed} ms");
+        assert!(transcribed < 21_000, "transcribed {transcribed} ms");
+    }
+
+    #[test]
+    fn a_short_piece_without_words_keeps_its_audio_for_more_context() {
+        let mut turns = Turns::default();
+        let speech = vec![1.0; samples(6_000)];
+        let pause = vec![0.0; samples(100)];
+        let more = vec![0.5; samples(1_000)];
+        assert_eq!(turns.hear(&speech, true), Step::Started);
+        let Step::Transcribe(first, _) = turns.hear(&pause, false) else {
+            panic!("the first pause should start recognition");
+        };
+        turns.transcribed(first, None);
+        assert_eq!(turns.hear(&more, true), Step::Nothing);
+        let Step::Transcribe(_, audio) = turns.hear(&pause, false) else {
+            panic!("the second pause should reprocess the audio together");
+        };
+        assert_eq!(audio, [&speech[..], &pause, &more, &pause].concat());
     }
 
     #[test]
@@ -501,8 +521,32 @@ mod tests {
     fn speech_without_pauses_is_cut_into_pieces() {
         let (heard, _) = run(&[(true, 60_000), (false, 5_000)], 500, "More.");
         assert_eq!(heard.len(), 1);
-        // Each cut is up to three seconds before the longest piece.
-        assert_eq!(heard[0].1, said("More More More More More More."));
+        assert_eq!(heard[0].1, said("More More More More More More More More."));
+    }
+
+    #[test]
+    fn a_pause_at_the_piece_limit_cannot_create_an_oversized_job() {
+        let mut turns = Turns::default();
+        let speech = vec![1.0; LONGEST_PIECE - samples(50)];
+        let pause = vec![0.0; samples(100)];
+        assert_eq!(turns.hear(&speech, true), Step::Started);
+        let Step::Transcribe(first, audio) = turns.hear(&pause, false) else {
+            panic!("audio reached the piece limit");
+        };
+        assert!(audio.len() <= LONGEST_PIECE);
+        turns.transcribed(first, said("First part."));
+        let Step::Transcribe(last, rest) = turns.hear(&pause, false) else {
+            panic!("the remaining audio needs recognition");
+        };
+        assert_eq!(
+            [audio, rest].concat(),
+            [&speech[..], &pause, &pause].concat()
+        );
+        turns.transcribed(last, said("Last part."));
+        assert!(matches!(
+            turns.hear(&vec![0.0; COMPLETE_DICTATION], false),
+            Step::Finished(Some(_))
+        ));
     }
 
     #[test]
@@ -518,11 +562,11 @@ mod tests {
                 Step::Nothing | Step::Started => {}
             }
         }
-        assert_eq!(snapshots[0], (20_100, "More.".to_owned()));
-        assert_eq!(snapshots.len(), 3);
+        assert_eq!(snapshots[0], (10_100, "More.".to_owned()));
+        assert!(snapshots.len() >= 6);
         assert!(
             snapshots.windows(2).all(|pair| {
-                pair[1].0 - pair[0].0 >= 20_000 && pair[1].1.len() > pair[0].1.len()
+                pair[1].0 - pair[0].0 >= 8_000 && pair[1].1.len() > pair[0].1.len()
             })
         );
         let mut finished = None;
@@ -534,19 +578,19 @@ mod tests {
                 _ => {}
             }
         }
-        assert_eq!(finished, said("More More More More More Done."));
+        assert_eq!(finished, said("More More More More More More More Done."));
     }
 
     #[test]
     fn long_speech_is_cut_where_it_is_quietest() {
         let mut audio = vec![0.5; samples(40_000)];
-        let quiet = samples(12_500)..samples(12_700);
+        let quiet = samples(8_500)..samples(8_700);
         audio[quiet.clone()].fill(0.01);
         let cut: Vec<_> = pieces(&audio).collect();
         assert!(quiet.contains(&cut[0].len()));
         assert!(cut.iter().all(|piece| piece.len() <= LONGEST_PIECE));
         assert_eq!(cut.concat(), audio);
-        assert_eq!(pieces(&audio[..samples(14_000)]).count(), 1);
+        assert_eq!(pieces(&audio[..LONGEST_PIECE]).count(), 1);
         assert_eq!(pieces(&[]).count(), 0);
     }
 

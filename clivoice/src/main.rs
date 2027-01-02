@@ -105,7 +105,12 @@ fn main() -> Result<()> {
             stdin().read_line(&mut String::new())?;
             result
         }
-        [] => tokio::runtime::Runtime::new()?.block_on(server::serve()),
+        // MCP dispatch is asynchronous. Audio, inference and blocking tool
+        // work already run on their own threads.
+        [] => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(server::serve()),
         ["--voice-overlay"] => overlay::run(),
         ["--voice-picker"] => overlay::run_picker(),
         ["voices"] => picker::run(),

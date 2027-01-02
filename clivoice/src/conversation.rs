@@ -999,7 +999,10 @@ impl Conversation {
                     );
                 }
             }
-            let audio: Vec<f32> = waiting.drain(..STEP).collect();
+            let mut audio = [0.0; STEP];
+            for (sample, heard) in audio.iter_mut().zip(waiting.drain(..STEP)) {
+                *sample = heard;
+            }
             // If it knows the user's voice, the agent goes quiet only for them.
             // Checking twice a second is enough.
             steps += 1;
@@ -1141,6 +1144,7 @@ impl Conversation {
                     state.last_voice = Some(Instant::now());
                     state.heard.push(text);
                     state.is_user_speaking = false;
+                    self.changed.notify_all();
                     drop(state);
                     chime = Chime::Heard.play().ok();
                 }
