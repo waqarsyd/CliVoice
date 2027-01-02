@@ -41,6 +41,7 @@ let frame = 0;
 function showScene(index) {
   scene = index;
   sceneTime = 0;
+  widget.setStatus(widget.status);
   choose(sceneButtons, sceneButtons[index]);
   for (const line of lines) {
     const step = Number(line.dataset.scene);
@@ -93,11 +94,14 @@ function source() {
   return !voice.hidden && onScreen(widget.orb) ? widget.center : null;
 }
 
+/** Text that the dots must leave readable. */
+const calmText = $$('.hero-lead, .section-lead, .scene-bar p, .fine-print');
+
 function draw() {
   heroSurface.draw(level);
   widget.draw();
   stateSurface.draw(stateLevel);
-  sky.draw(level, source());
+  sky.draw(level, source(), calmText.filter(onScreen).map(text => text.getBoundingClientRect()));
 }
 
 function tick(now) {
@@ -204,7 +208,7 @@ wake();
 const states = {
   hearing: ['Hearing you', 'The glow rises and falls with your voice, so you can see that you’re being heard.', 'user'],
   speaking: ['Agent speaking', 'The same glow follows your agent’s voice. With headphones, speak up and it goes quiet.', 'agent'],
-  resting: ['Working · mic off', 'On a long job the microphone rests. Spoken updates still come through, and a click wakes it.'],
+  resting: ['Working · mic off', 'On a long job the microphone rests. Spoken updates still come through. To wake it, open the orb and click the microphone.'],
   muted: ['Microphone muted', 'The input is closed until you open it again. Your agent can still talk to you.'],
 };
 const stateButtons = $$('[data-state]');

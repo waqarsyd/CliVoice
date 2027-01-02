@@ -193,6 +193,8 @@ V1 is not complete until the acceptance tests in section 5 of the handover pass.
 - The user asked for a site in the style of antigravity.google, built around the orb. Only layout ideas were taken: a sky background, a centred first screen, pill buttons and pale cards. The code, text and pictures are our own.
 - The orb on the page uses the formula of the Windows orb. It can be dragged to either side, opened, muted and closed, and shows the voice picker. The page makes no sound and never asks for the microphone.
 - Passed in Chrome on Windows, simulated input: widths from 320 to 1920 px without overflow, the whole demo, dragging, keyboard use, reduced motion, and no script errors. The page was also looked at without JavaScript.
+- Checked again the same day with Playwright in Chrome, simulated input. Corrected: the page said that a click on the orb wakes a resting microphone, but that takes the microphone button; and that the orb shows whether the microphone is open, but it marks only a mute. Small text now has a contrast of at least 4.5 to 1 in the places measured, and the dots fade around text. All checks then passed, the copy buttons included.
+- Open: the closed Windows orb looks the same while the microphone sleeps and while it listens. Only the hover text and the open controls say "mic off".
 - **Not tested:** Firefox, Safari, a real phone and a screen reader. The site is not published.
 
 ## Name and other tools

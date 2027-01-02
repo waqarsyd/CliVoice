@@ -142,7 +142,8 @@ class Sky {
     this.history.fill(0);
   }
 
-  draw({ value, phase }, source) {
+  /** Spoken dots fade out around the boxes in `calm`, so that text stays readable. */
+  draw({ value, phase }, source, calm = []) {
     const { image, history } = this;
     for (let x = 0; x < 96; x += 1) {
       const column = cloudColumn(x / 96 * 0.72 + 0.44, phase);
@@ -173,6 +174,10 @@ class Sky {
           const distance = Math.hypot(x - source.x, y - source.y);
           const age = Math.round((distance - source.radius) / Sky.speed * Sky.samples);
           if (age >= 0 && age <= last) voice = history[age] * 4.6 * Math.exp(-distance / 520);
+          for (const box of voice > 0.3 ? calm : []) {
+            const gap = Math.hypot(Math.max(box.left - x, x - box.right, 0), Math.max(box.top - y, y - box.bottom, 0));
+            voice *= smooth(clamp((gap - 4) / 56));
+          }
         }
         const path = voice > 0.3 ? spoken : still;
         radius = Math.max(radius, voice);

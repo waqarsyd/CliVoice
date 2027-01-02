@@ -14,6 +14,7 @@ class VoiceWidget extends EventTarget {
     this.level = level;
     this.status = 'Listening';
     this.microphoneMuted = false;
+    this.isWoken = false;
     this.speakerMuted = false;
     this.voice = 0;
     this.browsing = 0;
@@ -38,8 +39,14 @@ class VoiceWidget extends EventTarget {
     return { x: box.left + box.width / 2, y: box.top + box.height / 2, radius: box.width / 2 };
   }
 
+  /** During long work the microphone rests until its button wakes it. */
+  get isResting() {
+    return this.status === 'Working · mic off' && !this.isWoken;
+  }
+
   setStatus(status) {
     this.status = status;
+    this.isWoken = false;
     this.show();
   }
 
@@ -66,7 +73,8 @@ class VoiceWidget extends EventTarget {
     } else if (control === 'speaker') {
       this.speakerMuted = !this.speakerMuted;
     } else if (control === 'microphone') {
-      this.microphoneMuted = !this.microphoneMuted;
+      if (this.isResting && !this.microphoneMuted) this.isWoken = true;
+      else this.microphoneMuted = !this.microphoneMuted;
     } else if (control === 'end') {
       this.element.hidden = true;
       this.open(false);
@@ -91,7 +99,7 @@ class VoiceWidget extends EventTarget {
 
   show() {
     const { controls, microphoneMuted, speakerMuted } = this;
-    const status = microphoneMuted ? 'Microphone muted' : this.status;
+    const status = microphoneMuted ? 'Microphone muted' : this.isWoken ? 'Agent working' : this.status;
     const set = (name, label, pressed) => {
       const button = controls.querySelector(`[data-control="${name}"]`);
       button.setAttribute('aria-label', label);
